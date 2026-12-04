@@ -81,14 +81,10 @@ final class SettingsPresentationTests: XCTestCase {
         let privacyButton = try XCTUnwrap(
             menu.range(of: #"Button("Don't record for 15 minutes")"#)
         )
-        let captureGuard = try XCTUnwrap(
-            menu.range(
-                of: #"if env.recording.isCapturing {"#,
-                range: privacyButton.upperBound..<menu.endIndex
-            )
-        )
         XCTAssertLessThan(pauseGuard.lowerBound, privacyButton.lowerBound)
-        XCTAssertLessThan(privacyButton.lowerBound, captureGuard.lowerBound)
+        XCTAssertFalse(menu.contains("if env.recording.isCapturing"))
+        XCTAssertTrue(menu.contains("Record call"))
+        XCTAssertTrue(menu.contains("End & save call"))
     }
 
     func testKeepMediaPresentationContainsOnlyDiscreteProductPolicies() {
