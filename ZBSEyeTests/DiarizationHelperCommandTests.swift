@@ -107,6 +107,44 @@ final class DiarizationHelperCommandTests: XCTestCase {
         ))
     }
 
+    func testPCMSourceHandlesMoreThan350ChunksWithoutExhaustingFileDescriptors() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DiarizationFDTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let chunkCount = 350
+        var ranges: [DiarizationHelperAudioRange] = []
+        ranges.reserveCapacity(chunkCount)
+        for index in 0..<chunkCount {
+            let name = String(format: "chunk-%04d.pcm", index)
+            let sampleValue = Int16(truncatingIfNeeded: (index % 100) * 100)
+            try pcm([sampleValue, sampleValue, sampleValue, sampleValue])
+                .write(to: root.appendingPathComponent(name))
+            ranges.append(DiarizationHelperAudioRange(
+                source: .system,
+                relativePath: name,
+                offsetBytes: 0,
+                lengthBytes: 8,
+                sampleRate: 16_000,
+                startSample: Int64(index * 4)
+            ))
+        }
+
+        // Default macOS RLIMIT_NOFILE is 256; opening 350 chunks must succeed without EMFILE.
+        let source = try DiarizationPCMSampleSource(root: root, ranges: ranges)
+        XCTAssertEqual(source.sampleCount, chunkCount * 4)
+
+        var tail = [Float](repeating: -1, count: 8)
+        try tail.withUnsafeMutableBufferPointer { buffer in
+            try source.copySamples(into: buffer.baseAddress!, offset: (chunkCount - 2) * 4, count: 8)
+        }
+        let expectedFirst = Float(Int16(((chunkCount - 2) % 100) * 100)) / 32_768
+        let expectedSecond = Float(Int16(((chunkCount - 1) % 100) * 100)) / 32_768
+        XCTAssertEqual(tail[0], expectedFirst, accuracy: 0.0001)
+        XCTAssertEqual(tail[4], expectedSecond, accuracy: 0.0001)
+    }
+
     private func pcm(_ samples: [Int16]) -> Data {
         samples.withUnsafeBufferPointer { Data(buffer: $0) }
     }

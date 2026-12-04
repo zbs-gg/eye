@@ -163,20 +163,20 @@ final class WhisperHelperCommandTests: XCTestCase {
                 source: .me,
                 sampleRate: 16_000,
                 startSample: Int64(index * 160_000),
-                samples: Array(repeating: 0, count: 160_000)
+                samples: Array(repeating: Float(0.1), count: 160_000)
             )
         }
         inputs.append(WhisperHelperPreparedInput(
             source: .system,
             sampleRate: 16_000,
             startSample: 0,
-            samples: Array(repeating: 0, count: 160_000)
+            samples: Array(repeating: Float(0.1), count: 160_000)
         ))
         inputs.append(WhisperHelperPreparedInput(
             source: .system,
             sampleRate: 16_000,
             startSample: 320_000,
-            samples: Array(repeating: 0, count: 160_000)
+            samples: Array(repeating: Float(0.1), count: 160_000)
         ))
 
         let segments = try session.runBatch(inputs)
@@ -185,6 +185,28 @@ final class WhisperHelperCommandTests: XCTestCase {
         XCTAssertEqual(segments.map(\.source), [.me, .me, .system, .system])
         XCTAssertEqual(segments.map(\.startSeconds), [0, 60, 0, 20])
         XCTAssertEqual(segments.map(\.endSeconds), [60, 70, 10, 30])
+    }
+
+    func testSharedRuntimeSkipsSilentChunksWithoutInvokingWhisper() throws {
+        var invokedStartSamples: [Int] = []
+        let session = WhisperHelperRuntime.sharedRuntimeSession { samples in
+            invokedStartSamples.append(samples.count)
+            return [
+                WhisperSegment(startSeconds: 0, endSeconds: 1, text: "real speech"),
+            ]
+        }
+        let silent = Array(repeating: Float(0.0005), count: 16_000)
+        let audible = Array(repeating: Float(0.05), count: 16_000)
+        let segments = try session.runBatch([
+            WhisperHelperPreparedInput(source: .me, sampleRate: 16_000, startSample: 0, samples: silent),
+            WhisperHelperPreparedInput(source: .me, sampleRate: 16_000, startSample: 16_000, samples: audible),
+            WhisperHelperPreparedInput(source: .system, sampleRate: 16_000, startSample: 0, samples: silent),
+        ])
+
+        XCTAssertEqual(invokedStartSamples, [16_000])
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertEqual(segments[0].startSeconds, 1.0, accuracy: 0.001)
+        XCTAssertEqual(segments[0].text, "real speech")
     }
 
     func testRejectsAudioRangeLargerThanManagedFile() throws {

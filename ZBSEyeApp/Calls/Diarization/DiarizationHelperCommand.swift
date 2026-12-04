@@ -77,81 +77,74 @@ enum DiarizationHelperCommandError: Error, Equatable, Sendable {
 }
 
 /// Random-access Int16 PCM view over finalized spool chunks. FluidAudio may read concurrently;
-/// `pread` keeps every read independent and the virtual gaps are explicitly zero-filled.
+/// opening only overlapping chunks on demand keeps file descriptor usage bounded well below
+/// macOS's default `RLIMIT_NOFILE = 256` even on multi-hour calls (thousands of chunks).
 final class DiarizationPCMSampleSource: AudioSampleSource, @unchecked Sendable {
-    private struct OpenRange: Sendable {
-        let descriptor: Int32
+    private struct ValidatedRange: Sendable {
+        let url: URL
         let fileOffsetBytes: Int64
         let startSample: Int
         let sampleCount: Int
     }
 
     let sampleCount: Int
-    private let ranges: [OpenRange]
+    private let ranges: [ValidatedRange]
 
     init(
         root: URL,
         ranges manifests: [DiarizationHelperAudioRange]
     ) throws {
         guard !manifests.isEmpty else { throw DiarizationHelperCommandError.invalidAudioRange }
-        var opened: [OpenRange] = []
+        var validated: [ValidatedRange] = []
+        validated.reserveCapacity(manifests.count)
         var maximumEnd = 0
-        do {
-            for manifest in manifests.sorted(by: { $0.startSample < $1.startSample }) {
-                guard manifest.sampleRate == 16_000,
-                      manifest.offsetBytes >= 0,
-                      manifest.lengthBytes > 0,
-                      manifest.lengthBytes.isMultiple(of: 2),
-                      manifest.startSample >= 0,
-                      ManagedAssetVerifier.isSafeRelativePath(manifest.relativePath),
-                      manifest.startSample <= Int64(Int.max),
-                      manifest.lengthBytes / 2 <= Int64(Int.max)
-                else { throw DiarizationHelperCommandError.invalidAudioRange }
+        for manifest in manifests.sorted(by: { $0.startSample < $1.startSample }) {
+            guard manifest.sampleRate == 16_000,
+                  manifest.offsetBytes >= 0,
+                  manifest.lengthBytes > 0,
+                  manifest.lengthBytes.isMultiple(of: 2),
+                  manifest.startSample >= 0,
+                  ManagedAssetVerifier.isSafeRelativePath(manifest.relativePath),
+                  manifest.startSample <= Int64(Int.max),
+                  manifest.lengthBytes / 2 <= Int64(Int.max)
+            else { throw DiarizationHelperCommandError.invalidAudioRange }
 
-                let start = Int(manifest.startSample)
-                let count = Int(manifest.lengthBytes / 2)
-                let end = try Self.checkedEnd(start: start, count: count)
-                guard start >= maximumEnd else {
-                    throw DiarizationHelperCommandError.invalidAudioRange
-                }
-                let url = try ManagedAssetVerifier.containedURL(
-                    root: root,
-                    relativePath: manifest.relativePath
-                )
-                let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
-                guard descriptor >= 0 else {
-                    throw DiarizationHelperCommandError.invalidAudioRange
-                }
-                var info = stat()
-                guard fstat(descriptor, &info) == 0,
-                      (info.st_mode & S_IFMT) == S_IFREG,
-                      manifest.offsetBytes <= Int64(info.st_size),
-                      manifest.lengthBytes <= Int64(info.st_size) - manifest.offsetBytes
-                else {
-                    close(descriptor)
-                    throw DiarizationHelperCommandError.invalidAudioRange
-                }
-                opened.append(OpenRange(
-                    descriptor: descriptor,
-                    fileOffsetBytes: manifest.offsetBytes,
-                    startSample: start,
-                    sampleCount: count
-                ))
-                maximumEnd = end
+            let start = Int(manifest.startSample)
+            let count = Int(manifest.lengthBytes / 2)
+            let end = try Self.checkedEnd(start: start, count: count)
+            guard start >= maximumEnd else {
+                throw DiarizationHelperCommandError.invalidAudioRange
             }
-            guard maximumEnd <= 8 * 60 * 60 * 16_000 else {
-                throw DiarizationHelperCommandError.inputTooLarge
+            let url = try ManagedAssetVerifier.containedURL(
+                root: root,
+                relativePath: manifest.relativePath
+            )
+            let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
+            guard descriptor >= 0 else {
+                throw DiarizationHelperCommandError.invalidAudioRange
             }
-        } catch {
-            opened.forEach { close($0.descriptor) }
-            throw error
+            var info = stat()
+            let validFile = fstat(descriptor, &info) == 0
+                && (info.st_mode & S_IFMT) == S_IFREG
+                && manifest.offsetBytes <= Int64(info.st_size)
+                && manifest.lengthBytes <= Int64(info.st_size) - manifest.offsetBytes
+            close(descriptor)
+            guard validFile else {
+                throw DiarizationHelperCommandError.invalidAudioRange
+            }
+            validated.append(ValidatedRange(
+                url: url,
+                fileOffsetBytes: manifest.offsetBytes,
+                startSample: start,
+                sampleCount: count
+            ))
+            maximumEnd = end
         }
-        ranges = opened
+        guard maximumEnd <= 8 * 60 * 60 * 16_000 else {
+            throw DiarizationHelperCommandError.inputTooLarge
+        }
+        ranges = validated
         sampleCount = maximumEnd
-    }
-
-    deinit {
-        ranges.forEach { close($0.descriptor) }
     }
 
     func copySamples(
@@ -167,7 +160,24 @@ final class DiarizationPCMSampleSource: AudioSampleSource, @unchecked Sendable {
         guard offset < sampleCount else { return }
         let requestedEnd = min(sampleCount, try Self.checkedEnd(start: offset, count: count))
 
-        for range in ranges {
+        // Binary-search the first range whose end > offset so reads stay O(log N + K).
+        var low = 0
+        var high = ranges.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if ranges[mid].startSample + ranges[mid].sampleCount <= offset {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+
+        var index = low
+        while index < ranges.count {
+            let range = ranges[index]
+            if range.startSample >= requestedEnd { break }
+            index += 1
+
             let rangeEnd = range.startSample + range.sampleCount
             let overlapStart = max(offset, range.startSample)
             let overlapEnd = min(requestedEnd, rangeEnd)
@@ -179,15 +189,20 @@ final class DiarizationPCMSampleSource: AudioSampleSource, @unchecked Sendable {
             let bytesToRead = samplesToRead * MemoryLayout<Int16>.size
             let fileOffset = range.fileOffsetBytes
                 + Int64(rangeSampleOffset * MemoryLayout<Int16>.size)
+            let descriptor = open(range.url.path, O_RDONLY | O_NOFOLLOW)
+            guard descriptor >= 0 else {
+                throw DiarizationHelperCommandError.shortRead
+            }
+            defer { close(descriptor) }
             let bytesRead = pcm.withUnsafeMutableBytes { buffer in
-                pread(range.descriptor, buffer.baseAddress, bytesToRead, off_t(fileOffset))
+                pread(descriptor, buffer.baseAddress, bytesToRead, off_t(fileOffset))
             }
             guard bytesRead == bytesToRead else {
                 throw DiarizationHelperCommandError.shortRead
             }
             let outputOffset = overlapStart - offset
-            for index in 0..<samplesToRead {
-                destination[outputOffset + index] = Float(pcm[index]) / 32_768
+            for sampleIndex in 0..<samplesToRead {
+                destination[outputOffset + sampleIndex] = Float(pcm[sampleIndex]) / 32_768
             }
         }
     }

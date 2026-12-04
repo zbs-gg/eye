@@ -117,11 +117,35 @@ struct WhisperHelperRuntime: @unchecked Sendable {
         }
     )
 
+    static let defaultSilenceRMSThreshold: Float = 0.002
+    static let defaultSilencePeakThreshold: Float = 0.01
+
+    /// Returns `true` when an audio window is effectively silent (below both RMS and peak floors).
+    /// Skipping silent windows prevents classic Whisper silence hallucinations ("Thank you.",
+    /// "Продолжение следует...") and speeds up transcription of long calls.
+    static func isSilent(
+        _ samples: [Float],
+        rmsThreshold: Float = defaultSilenceRMSThreshold,
+        peakThreshold: Float = defaultSilencePeakThreshold
+    ) -> Bool {
+        guard !samples.isEmpty else { return true }
+        var sumSquares: Double = 0
+        var peak: Float = 0
+        for sample in samples {
+            let magnitude = abs(sample)
+            if magnitude > peak { peak = magnitude }
+            sumSquares += Double(sample) * Double(sample)
+        }
+        let rms = Float((sumSquares / Double(samples.count)).squareRoot())
+        return rms < rmsThreshold && peak < peakThreshold
+    }
+
     private static func runtimeSession(
         transcribe: @escaping ([Float]) throws -> [WhisperSegment]
     ) -> WhisperHelperRuntimeSession {
         WhisperHelperRuntimeSession { inputs in
             try inputs.flatMap { input in
+                guard !Self.isSilent(input.samples) else { return [WhisperHelperResultSegment]() }
                 let base = Double(input.startSample) / Double(input.sampleRate)
                 return try transcribe(input.samples).map { segment in
                     WhisperHelperResultSegment(
@@ -143,7 +167,8 @@ struct WhisperHelperRuntime: @unchecked Sendable {
         transcribe: @escaping ([Float]) throws -> [WhisperSegment]
     ) -> WhisperHelperRuntimeSession {
         WhisperHelperRuntimeSession { inputs in
-            try sharedBatches(inputs).flatMap { input in
+            let audibleInputs = inputs.filter { !Self.isSilent($0.samples) }
+            return try sharedBatches(audibleInputs).flatMap { input in
                 let base = Double(input.startSample) / Double(input.sampleRate)
                 return try transcribe(input.samples).map { segment in
                     WhisperHelperResultSegment(

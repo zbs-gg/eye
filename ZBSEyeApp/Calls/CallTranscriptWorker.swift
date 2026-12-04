@@ -544,7 +544,7 @@ actor CallTranscriptWorker {
             }
         }
 
-        return try result.segments.map { segment in
+        let validated = try result.segments.map { segment in
             guard segment.startSeconds.isFinite,
                   segment.endSeconds.isFinite,
                   segment.startSeconds >= 0,
@@ -562,6 +562,7 @@ actor CallTranscriptWorker {
                 text: segment.text
             )
         }.sorted(by: segmentOrder)
+        return CallTranscriptArtifactFilter.clean(validated)
     }
 
     private static func segmentOrder(
@@ -582,6 +583,107 @@ actor CallTranscriptWorker {
             }
         }
         return ("helper_failed", true)
+    }
+}
+
+/// Deterministic post-filter that removes unmistakable Whisper subtitle-credit hallucinations
+/// and collapses stuck identical repeat loops on silence while preserving real dialogue.
+enum CallTranscriptArtifactFilter {
+    private static let creditSubstrings: [String] = [
+        "субтитры сделал",
+        "субтитры создавал",
+        "субтитры подготовил",
+        "редактор субтитров",
+        "dimatorzok",
+        "подписывайтесь на канал",
+        "спасибо за просмотр",
+        "благодарю за просмотр",
+        "thanks for watching",
+        "thank you for watching",
+        "please subscribe",
+        "subtitles by",
+        "amara.org",
+    ]
+
+    private static let exactArtifacts: Set<String> = [
+        "продолжение следует",
+        "музыка",
+        "music",
+        "аплодисменты",
+        "applause",
+        "тишина",
+        "silence",
+    ]
+
+    private static let silenceLoopFillers: Set<String> = [
+        "thank you",
+        "thanks",
+        "you",
+        "yeah",
+        "bye",
+        "спасибо",
+    ]
+
+    static func clean(_ segments: [CallTranscriptSegmentDraft]) -> [CallTranscriptSegmentDraft] {
+        // 1. Remove unmistakable subtitle credits and pure bracketed noise tags.
+        let filtered = segments.filter { !isUnconditionalArtifact($0.text) }
+        guard !filtered.isEmpty else { return [] }
+
+        // 2. Collapse consecutive identical normalized repeats (3+) on the same source.
+        // Whisper dead-air loops ("Thank you." x7, "yeah" x7) are dropped when they match a
+        // known loop filler, or collapsed to a single occurrence otherwise.
+        var output: [CallTranscriptSegmentDraft] = []
+        output.reserveCapacity(filtered.count)
+        var index = 0
+        while index < filtered.count {
+            let current = filtered[index]
+            let key = normalize(current.text)
+            var runEnd = index + 1
+            while runEnd < filtered.count,
+                  filtered[runEnd].source == current.source,
+                  normalize(filtered[runEnd].text) == key {
+                runEnd += 1
+            }
+            let runLength = runEnd - index
+            if runLength >= 3 {
+                if !silenceLoopFillers.contains(key) {
+                    output.append(current)
+                }
+            } else {
+                output.append(contentsOf: filtered[index..<runEnd])
+            }
+            index = runEnd
+        }
+        return output
+    }
+
+    private static func isUnconditionalArtifact(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let lowered = trimmed.lowercased()
+        if creditSubstrings.contains(where: { lowered.contains($0) }) {
+            return true
+        }
+        let isBracketed = (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
+            || (trimmed.hasPrefix("(") && trimmed.hasSuffix(")"))
+        let normalized = normalize(trimmed)
+        if normalized.isEmpty { return true }
+        if isBracketed && exactArtifacts.contains(normalized) {
+            return true
+        }
+        if normalized == "продолжение следует" {
+            return true
+        }
+        return false
+    }
+
+    private static func normalize(_ text: String) -> String {
+        let scalars = text.lowercased().unicodeScalars.map { scalar -> Character in
+            CharacterSet.alphanumerics.contains(scalar) ? Character(scalar) : " "
+        }
+        return String(scalars)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
     }
 }
 

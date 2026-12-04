@@ -427,6 +427,30 @@ final class CallTranscriptWorkerTests: XCTestCase {
 
         XCTAssertEqual(actual, expected)
     }
+
+    func testArtifactFilterRemovesSubtitleHallucinationsAndCollapsesSilenceLoops() {
+        let input: [CallTranscriptSegmentDraft] = [
+            .init(source: .me, startMs: 1_000, endMs: 2_000, text: "Thank you."),
+            .init(source: .me, startMs: 2_000, endMs: 3_000, text: "Thank you."),
+            .init(source: .me, startMs: 3_000, endMs: 4_000, text: "Thank you."),
+            .init(source: .me, startMs: 4_000, endMs: 5_000, text: "Привет, давай сверим план."),
+            .init(source: .system, startMs: 5_000, endMs: 6_000, text: "Субтитры сделал DimaTorzok"),
+            .init(source: .system, startMs: 6_000, endMs: 7_000, text: "Продолжение следует..."),
+            .init(source: .system, startMs: 7_000, endMs: 8_000, text: "[Музыка]"),
+            .init(source: .system, startMs: 8_000, endMs: 9_000, text: "Thank you."),
+            .init(source: .system, startMs: 9_000, endMs: 10_000, text: "Договорились на вторник."),
+        ]
+
+        let cleaned = CallTranscriptArtifactFilter.clean(input)
+        XCTAssertEqual(
+            cleaned.map(\.text),
+            [
+                "Привет, давай сверим план.",
+                "Thank you.",
+                "Договорились на вторник.",
+            ]
+        )
+    }
 }
 
 private enum FixtureError: Error {
