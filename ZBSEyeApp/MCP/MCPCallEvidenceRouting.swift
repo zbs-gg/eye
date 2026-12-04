@@ -71,6 +71,37 @@ struct MCPCallEvidenceCoordinator: Sendable {
         )
     }
 
+    func transcriptTurns(
+        callID: String,
+        selector: String,
+        bookmarkID: String?,
+        limit: Int = 80,
+        offset: Int = 0
+    ) async throws -> CallEvidenceTurnsPage {
+        guard let id = CallEvidenceIdentifier.parseCall(callID) else {
+            throw CallEvidenceRequestError.invalidIdentifier
+        }
+        guard let parsedSelector = CallTranscriptSelector(rawValue: selector) else {
+            throw CallEvidenceRequestError.invalidSelector
+        }
+        let parsedBookmark: Int64?
+        if let bookmarkID {
+            guard let id = CallEvidenceIdentifier.parseBookmark(bookmarkID) else {
+                throw CallEvidenceRequestError.invalidIdentifier
+            }
+            parsedBookmark = id
+        } else {
+            parsedBookmark = nil
+        }
+        return try await service.transcriptTurns(
+            callID: id,
+            selector: parsedSelector,
+            bookmarkID: parsedBookmark,
+            limit: limit,
+            offset: offset
+        )
+    }
+
     static func json<T: Encodable>(_ value: T) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]

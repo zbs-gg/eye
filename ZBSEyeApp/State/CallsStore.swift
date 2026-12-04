@@ -116,6 +116,10 @@ final class CallsStore {
         selectedCallID = CallEvidenceIdentifier.parseCall(call.callId)
     }
 
+    func open(callID: Int64) {
+        selectedCallID = callID
+    }
+
     func closeDetail() {
         selectedCallID = nil
     }

@@ -248,15 +248,30 @@ enum ZBSEyeMCPServer {
                 guard let pagination = Self.callPagination(args, defaultLimit: 80) else {
                     return .init(content: [.text("limit must be 1...100 and offset must be >= 0")], isError: true)
                 }
+                let format = args["format"]?.stringValue ?? "turns"
+                guard format == "turns" || format == "raw" else {
+                    return .init(content: [.text("format must be 'turns' or 'raw'")], isError: true)
+                }
                 do {
-                    let page = try await callEvidence.transcript(
-                        callID: callID,
-                        selector: args["selector"]?.stringValue ?? "preferred",
-                        bookmarkID: args["bookmark_id"]?.stringValue,
-                        limit: pagination.limit,
-                        offset: pagination.offset
-                    )
-                    return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
+                    if format == "raw" {
+                        let page = try await callEvidence.transcript(
+                            callID: callID,
+                            selector: args["selector"]?.stringValue ?? "preferred",
+                            bookmarkID: args["bookmark_id"]?.stringValue,
+                            limit: pagination.limit,
+                            offset: pagination.offset
+                        )
+                        return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
+                    } else {
+                        let page = try await callEvidence.transcriptTurns(
+                            callID: callID,
+                            selector: args["selector"]?.stringValue ?? "preferred",
+                            bookmarkID: args["bookmark_id"]?.stringValue,
+                            limit: pagination.limit,
+                            offset: pagination.offset
+                        )
+                        return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
+                    }
                 } catch {
                     return .init(content: [.text("Invalid or unavailable call evidence request.")], isError: true)
                 }
@@ -486,13 +501,14 @@ enum ZBSEyeMCPServer {
                                        ]),
                                        "required": .array([.string("call_id")])])),
             Tool(name: "read_call_transcript",
-                 description: "Read-only paginated timed transcript segments from the preferred call revision or one bookmark checkpoint. Source labels are mic/system evidence, not inferred speaker identity.",
+                 description: "Read-only paginated transcript from the preferred call revision or one bookmark checkpoint. Default format='turns' returns speaker-attributed, echo-deduplicated conversation turns; format='raw' returns individual Whisper segments.",
                  inputSchema: .object(["type": .string("object"),
                                        "additionalProperties": .bool(false),
                                        "properties": .object([
                                            "call_id": strProp("typed id such as call:42"),
                                            "selector": strProp("preferred | bookmark"),
                                            "bookmark_id": strProp("required for selector=bookmark; typed id such as bookmark:7"),
+                                           "format": strProp("turns (default: speaker-attributed deduplicated turns) | raw (individual Whisper segments)"),
                                            "limit": .object(["type": .string("integer"), "maximum": .int(100)]),
                                            "offset": .object(["type": .string("integer"), "minimum": .int(0)]),
                                        ]),

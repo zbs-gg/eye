@@ -56,6 +56,10 @@ struct CallDetailView: View {
     @State private var exportPanel: NSOpenPanel?
 
     @State private var showTrimSheet = false
+    @State private var showExportRangeSheet = false
+    @State private var exportRangeStartSeconds: Double = 0
+    @State private var exportRangeEndSeconds: Double = 0
+    @State private var exportRangeInitialized = false
     @State private var trimStartSeconds: Double = 0
     @State private var trimEndSeconds: Double = 0
     @State private var trimInitialized = false
@@ -165,6 +169,11 @@ struct CallDetailView: View {
         .sheet(isPresented: $showTrimSheet) {
             if let evidence {
                 trimSheet(evidence)
+            }
+        }
+        .sheet(isPresented: $showExportRangeSheet) {
+            if let evidence {
+                exportRangeSheet(evidence)
             }
         }
         .alert("Delete the selected Call range?", isPresented: $showTrimConfirmation) {
@@ -384,6 +393,19 @@ struct CallDetailView: View {
 
     private func moreActionsMenu(_ evidence: CallEvidencePage) -> some View {
         Menu {
+            Button {
+                let total = max(1, recordingDuration)
+                if !exportRangeInitialized || exportRangeEndSeconds <= exportRangeStartSeconds || exportRangeEndSeconds > total {
+                    exportRangeStartSeconds = 0
+                    exportRangeEndSeconds = total
+                    exportRangeInitialized = true
+                }
+                showExportRangeSheet = true
+            } label: {
+                Label("Export range (.md)…", systemImage: "selection.pin.in.out")
+            }
+            .disabled(loadingMore || hasMoreSegments || conversation.turns.isEmpty || evidence.call.endTs == nil)
+
             Button {
                 exportConversationBundle()
             } label: {
@@ -804,6 +826,154 @@ struct CallDetailView: View {
         }
     }
 
+    private func exportRangeSheet(_ evidence: CallEvidencePage) -> some View {
+        let total = max(1, recordingDuration)
+        let microphoneAvailable = sourceAvailable(.me, in: evidence)
+        let systemAvailable = sourceAvailable(.system, in: evidence)
+        let clampedStart = min(max(0, exportRangeStartSeconds), total)
+        let clampedEnd = min(max(clampedStart, exportRangeEndSeconds), total)
+        let range = clampedStart...clampedEnd
+        let matchingTurns = conversation.turns.filter {
+            $0.endSeconds > range.lowerBound && $0.startSeconds < range.upperBound
+        }
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Export Markdown range")
+                    .font(.headline)
+                Spacer()
+                Button("Close") {
+                    playback.stop()
+                    showExportRangeSheet = false
+                }
+                .buttonStyle(.borderless)
+            }
+            Text("Drag across the waveform to copy or export only the relevant part of this call. The original recording is kept intact.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if waveform.loading {
+                ProgressView("Loading waveform…")
+                    .frame(maxWidth: .infinity, minHeight: 96)
+            } else {
+                CallRangeWaveformView(
+                    totalSeconds: total,
+                    microphone: waveform.snapshot.microphone,
+                    system: waveform.snapshot.system,
+                    startSeconds: $exportRangeStartSeconds,
+                    endSeconds: $exportRangeEndSeconds
+                )
+            }
+
+            HStack(spacing: 8) {
+                Text("\(CallConversationSnapshot.shortClock(clampedStart))–\(CallConversationSnapshot.shortClock(clampedEnd))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text("·")
+                    .foregroundStyle(.tertiary)
+                Text(matchingTurns.count == 1 ? "1 turn" : "\(matchingTurns.count) turns")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Full call") {
+                    playback.stop()
+                    exportRangeStartSeconds = 0
+                    exportRangeEndSeconds = total
+                }
+                .controlSize(.small)
+                if total > 300 {
+                    Button("Last 5 min") {
+                        playback.stop()
+                        exportRangeStartSeconds = max(0, total - 300)
+                        exportRangeEndSeconds = total
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            HStack(spacing: 10) {
+                if clampedEnd - clampedStart >= 0.5,
+                   let service = env.callEvidenceQueryService,
+                   let mediaRoot = env.storage?.mediaDirectory {
+                    if playback.isPlaying {
+                        Button("Stop preview") { playback.stop() }
+                    } else if systemAvailable {
+                        Button("Preview") {
+                            playback.playRange(
+                                callID: callID,
+                                source: .system,
+                                startSeconds: clampedStart,
+                                endSeconds: clampedEnd,
+                                service: service,
+                                mediaRoot: mediaRoot
+                            )
+                        }
+                    } else if microphoneAvailable {
+                        Button("Preview") {
+                            playback.playRange(
+                                callID: callID,
+                                source: .me,
+                                startSeconds: clampedStart,
+                                endSeconds: clampedEnd,
+                                service: service,
+                                mediaRoot: mediaRoot
+                            )
+                        }
+                    }
+                }
+                Spacer()
+                Button("Copy .md") {
+                    playback.stop()
+                    let md = conversation.markdown(
+                        title: displayTitle,
+                        startedAtMs: evidence.call.startTs,
+                        range: range
+                    )
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(md, forType: .string)
+                    copiedFeedback = true
+                    showExportRangeSheet = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1_500))
+                        copiedFeedback = false
+                    }
+                }
+                .disabled(clampedEnd - clampedStart < 0.5 || matchingTurns.isEmpty)
+
+                Button("Export .md…") {
+                    playback.stop()
+                    let md = conversation.markdown(
+                        title: displayTitle,
+                        startedAtMs: evidence.call.startTs,
+                        range: range
+                    )
+                    showExportRangeSheet = false
+                    presentMarkdownSavePanel(md, evidence: evidence)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(clampedEnd - clampedStart < 0.5 || matchingTurns.isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(width: 620)
+        .task {
+            if !exportRangeInitialized || exportRangeEndSeconds <= exportRangeStartSeconds {
+                exportRangeStartSeconds = 0
+                exportRangeEndSeconds = total
+                exportRangeInitialized = true
+            }
+            guard !waveformLoaded,
+                  let service = env.callEvidenceQueryService,
+                  let root = env.storage?.mediaDirectory else { return }
+            waveformLoaded = true
+            await waveform.load(
+                callID: callID,
+                durationSeconds: total,
+                service: service,
+                mediaRoot: root
+            )
+        }
+    }
+
     // MARK: - Actions & Data Loading
 
     private var displayTitle: String {
@@ -871,7 +1041,10 @@ struct CallDetailView: View {
 
     private func exportMarkdownFile() {
         guard let evidence else { return }
-        let md = currentMarkdownString()
+        presentMarkdownSavePanel(currentMarkdownString(), evidence: evidence)
+    }
+
+    private func presentMarkdownSavePanel(_ markdown: String, evidence: CallEvidencePage) {
         let savePanel = NSSavePanel()
         savePanel.canCreateDirectories = true
         if let mdType = UTType(filenameExtension: "md") {
@@ -885,7 +1058,7 @@ struct CallDetailView: View {
         savePanel.begin { response in
             guard response == .OK, let destination = savePanel.url else { return }
             do {
-                try CallConversationExport.saveMarkdown(md, to: destination)
+                try CallConversationExport.saveMarkdown(markdown, to: destination)
                 savedMarkdownURL = destination
             } catch {
                 actionErrorMessage = error.localizedDescription

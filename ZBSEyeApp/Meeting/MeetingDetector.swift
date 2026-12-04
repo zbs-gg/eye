@@ -693,6 +693,10 @@ actor MeetingDetector {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
         }
         let runningApps = await MainActor.run { Self.runningApplicationsSnapshot() }
+        let bundleIDsByPID = Dictionary(
+            runningApps.map { ($0.pid, $0.bundleID) },
+            uniquingKeysWith: { first, _ in first }
+        )
         guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
         }

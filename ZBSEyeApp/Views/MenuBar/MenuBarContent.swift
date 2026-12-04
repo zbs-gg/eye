@@ -53,23 +53,44 @@ struct MenuBarContent: View {
 
             Divider()
 
+            if env.calls.isActive {
+                Button(role: .destructive) {
+                    env.calls.end()
+                } label: {
+                    Label("End & save call", systemImage: "stop.circle.fill")
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+
+                if let activeCallID = env.calls.snapshot.callID {
+                    Button {
+                        env.workspace.openCalls()
+                        env.callsLibrary?.open(callID: activeCallID)
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    } label: {
+                        Label("Open active call", systemImage: "waveform")
+                    }
+                }
+            } else {
+                Button {
+                    env.calls.start(mode: .audio)
+                } label: {
+                    Label("Record call", systemImage: "mic.badge.plus")
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .disabled(env.storageSettings.relocationInProgress)
+            }
+
+            Divider()
+
             Button(recordingButtonTitle) {
                 env.recording.toggle()
             }
-            .help("Pausing Timeline does not stop automatic Calls. Choose Don’t record in the Call recording control or use privacy pause to stop them.")
+            .help("Pausing Timeline does not stop automatic Calls. Choose Don’t record in Calls settings or use privacy pause to stop them.")
             if env.recording.pausedUntil == nil {
                 // Privacy pause remains available when Timeline capture is already off: automatic
                 // Calls are intentionally independent of the Timeline Record/Pause control.
                 Button("Don't record for 15 minutes") { env.pauseForPrivacy(minutes: 15) }
-            }
-            if env.recording.isCapturing {
-                // manual audio override — force ON/OFF at any moment (wins over the mode for this session)
-                if env.audioSettings.audioMode != .off {
-                    Button(audioOverrideTitle) {
-                        env.audioSettings.cycleManualOverride()
-                        env.syncAudioConfiguration()
-                    }
-                }
             }
             if let until = env.recording.pausedUntil {
                 Text("Resumes at \(until.formatted(date: .omitted, time: .shortened))")
@@ -92,14 +113,6 @@ struct MenuBarContent: View {
         // Throttled so opening the menu never triggers a full screen_captures scan every time — the
         // glance line reuses the cached snapshot (Pro perf #3). The menu opens instantly.
         .task { await env.progress?.refreshThrottled() }
-    }
-
-    private var audioOverrideTitle: String {
-        switch env.audioSettings.manualAudioOverride {
-        case nil: "Force audio on"
-        case .some(true): "Audio forced on — tap to force off"
-        case .some(false): "Audio forced off — tap for auto"
-        }
     }
 
     private var recordingButtonTitle: String {
