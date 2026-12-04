@@ -91,6 +91,10 @@ enum CallRunawayWatchdogPolicy {
     static let automaticSilenceTimeoutMs: Int64 = 15 * 60 * 1_000
     static let automaticMaxDurationMs: Int64 = 4 * 60 * 60 * 1_000
     static let manualMaxDurationMs: Int64 = 8 * 60 * 60 * 1_000
+    /// Buffer above `manualMaxDurationMs` so a live GUI watchdog always wins cleanly via
+    /// `CallCoordinator.end` instead of racing the helper into `session_not_found`.
+    static let helperBackstopBufferMs: Int64 = 5 * 60 * 1_000
+    static let helperBackstopMaxDurationMs: Int64 = manualMaxDurationMs + helperBackstopBufferMs
     static let audibleRMSThreshold: Float = 0.004
 }
 

@@ -150,6 +150,7 @@ final class AudioSettingsStore {
                 defaults.set(normalized, forKey: AudioInputDevices.preferredInputDeviceUIDKey)
             } else {
                 defaults.removeObject(forKey: AudioInputDevices.preferredInputDeviceUIDKey)
+                defaults.removeObject(forKey: AudioInputDevices.preferredOutputDeviceUIDKey)
             }
         }
     }

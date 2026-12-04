@@ -1546,19 +1546,23 @@ final class AppEnvironment {
                 stop: { _ in .disabled },
                 postprocess: { _ in }
             )
+            let callBackfillQueue = SerializedSuspensionQueue(
+                suspend: { await backfill.suspendAndDrain(owner: .activeCall) },
+                resume: { await backfill.resume(owner: .activeCall) }
+            )
             let callCoordinator = CallCoordinator(
                 repository: callRepository,
                 mediaRoot: storage.mediaDirectory,
                 audio: callAudio,
                 video: callVideo,
                 backgroundWork: CallBackgroundWorkControl(
-                    suspendForAudio: { [callVideoPostprocessGate, backfill] in
+                    suspendForAudio: { [callVideoPostprocessGate, callBackfillQueue] in
                         callVideoPostprocessGate.suspend()
-                        Task { await backfill.suspendAndDrain() }
+                        callBackfillQueue.enqueue(.suspend)
                     },
-                    resumeAfterAudio: { [callVideoPostprocessGate, backfill] in
+                    resumeAfterAudio: { [callVideoPostprocessGate, callBackfillQueue] in
                         callVideoPostprocessGate.resume()
-                        Task { await backfill.resume() }
+                        callBackfillQueue.enqueue(.resume)
                     }
                 ),
                 afterSourceTransition: { [weak callAutomationDispatcher] in

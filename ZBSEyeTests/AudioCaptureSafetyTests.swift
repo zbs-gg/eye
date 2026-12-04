@@ -125,4 +125,64 @@ final class AudioCaptureSafetyTests: XCTestCase {
         XCTAssertTrue(converter.finish().isEmpty)
         XCTAssertTrue(converter.append([1]).isEmpty)
     }
+
+    func testPinnedOutputDeviceRequiresDefaultOrActivePlayback() {
+        // Stale Krisp virtual speaker still installed on Mac while real calls play on AirPods:
+        XCTAssertFalse(AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+            pinnedUID: "KrispAudioDeviceSpeaker",
+            defaultOutputUID: "AirPods-Out",
+            isAlive: true,
+            isRunningSomewhere: false
+        ))
+        // Active virtual speaker (either system default or actively playing audio):
+        XCTAssertTrue(AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+            pinnedUID: "KrispAudioDeviceSpeaker",
+            defaultOutputUID: "KrispAudioDeviceSpeaker",
+            isAlive: true,
+            isRunningSomewhere: false
+        ))
+        XCTAssertTrue(AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+            pinnedUID: "KrispAudioDeviceSpeaker",
+            defaultOutputUID: "AirPods-Out",
+            isAlive: true,
+            isRunningSomewhere: true
+        ))
+        // Dead or empty pin never qualifies:
+        XCTAssertFalse(AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+            pinnedUID: "KrispAudioDeviceSpeaker",
+            defaultOutputUID: "KrispAudioDeviceSpeaker",
+            isAlive: false,
+            isRunningSomewhere: true
+        ))
+        XCTAssertFalse(AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+            pinnedUID: "  ",
+            defaultOutputUID: "BuiltInSpeaker",
+            isAlive: true,
+            isRunningSomewhere: true
+        ))
+    }
+
+    func testMissingPinDoesNotGrabBluetoothWhenDisallowed() {
+        let timelineFallback = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: "KrispAudioDeviceMic",
+            availableUIDs: ["AirPods-Mic"],
+            active: [],
+            defaultUID: "AirPods-Mic",
+            bluetooth: ["AirPods-Mic"],
+            allowBluetoothDefault: false
+        )
+        XCTAssertTrue(timelineFallback.fellBackFromMissingPin)
+        XCTAssertNil(timelineFallback.uid)
+
+        let callFallback = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: "KrispAudioDeviceMic",
+            availableUIDs: ["AirPods-Mic"],
+            active: [],
+            defaultUID: "AirPods-Mic",
+            bluetooth: ["AirPods-Mic"],
+            allowBluetoothDefault: true
+        )
+        XCTAssertTrue(callFallback.fellBackFromMissingPin)
+        XCTAssertEqual(callFallback.uid, "AirPods-Mic")
+    }
 }

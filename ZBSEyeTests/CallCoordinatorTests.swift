@@ -514,6 +514,62 @@ final class CallCoordinatorTests: XCTestCase {
             manual.evaluate(nowMs: 1_000 + CallRunawayWatchdogPolicy.manualMaxDurationMs),
             .durationLimit
         )
+        // Helper crash-backstop must leave a >=5 min buffer above the GUI 8-hour cap so a
+        // live GUI always finishes cleanly via CallCoordinator before helper self-finish.
+        XCTAssertGreaterThanOrEqual(CallRunawayWatchdogPolicy.helperBackstopBufferMs, 5 * 60 * 1_000)
+        XCTAssertEqual(
+            CallRunawayWatchdogPolicy.helperBackstopMaxDurationMs,
+            CallRunawayWatchdogPolicy.manualMaxDurationMs + CallRunawayWatchdogPolicy.helperBackstopBufferMs
+        )
+    }
+
+    func testVectorBackfillSuspensionLedgerTracksIndependentOwnersAndSerializesRapidTransitions() async {
+        var ledger = VectorBackfillSuspensionLedger()
+        XCTAssertFalse(ledger.isSuspended)
+
+        // Repeated suspend by computeCoordinator + concurrent activeCall suspend:
+        ledger.suspend(owner: .computeCoordinator)
+        ledger.suspend(owner: .computeCoordinator)
+        ledger.suspend(owner: .activeCall)
+        XCTAssertTrue(ledger.isSuspended)
+
+        // Ending the call must NOT resume backfill while computeCoordinator (Whisper/relocate) still holds a suspension.
+        XCTAssertFalse(ledger.resume(owner: .activeCall))
+        XCTAssertTrue(ledger.isSuspended)
+
+        // Releasing computeCoordinator once fully resumes despite duplicate earlier suspends.
+        XCTAssertTrue(ledger.resume(owner: .computeCoordinator))
+        XCTAssertFalse(ledger.isSuspended)
+
+        // SerializedSuspensionQueue must preserve strict FIFO order even when suspend is slow
+        // and resume is enqueued synchronously on the very next instruction (defer on start failure).
+        actor EventLog {
+            var events: [String] = []
+            func append(_ event: String) { events.append(event) }
+            func snapshot() -> [String] { events }
+        }
+        let log = EventLog()
+        let queue = SerializedSuspensionQueue(
+            suspend: {
+                await log.append("suspend_start")
+                try? await Task.sleep(for: .milliseconds(30))
+                await log.append("suspend_end")
+            },
+            resume: {
+                await log.append("resume")
+            }
+        )
+        queue.enqueue(.suspend)
+        queue.enqueue(.resume)
+        queue.enqueue(.suspend)
+        queue.enqueue(.resume)
+        await queue.waitUntilIdle()
+
+        let recorded = await log.snapshot()
+        XCTAssertEqual(recorded, [
+            "suspend_start", "suspend_end", "resume",
+            "suspend_start", "suspend_end", "resume",
+        ])
     }
 
     private func frame(

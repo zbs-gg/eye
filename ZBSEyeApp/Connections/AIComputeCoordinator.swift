@@ -26,6 +26,113 @@ enum AIComputeCoordinatorError: Error, Sendable, Equatable {
     case suspended
 }
 
+enum VectorBackfillSuspensionOwner: Hashable, Sendable {
+    case computeCoordinator
+    case activeCall
+}
+
+/// Set-based suspension ownership ledger so independent callers (`AIComputeCoordinator`
+/// during Whisper/MLX/relocate and active Calls) never clobber one another, and repeated
+/// idempotent `suspend` calls by the same owner require only one matching `resume`.
+struct VectorBackfillSuspensionLedger: Sendable, Equatable {
+    private(set) var owners: Set<VectorBackfillSuspensionOwner> = []
+
+    var isSuspended: Bool { !owners.isEmpty }
+
+    mutating func suspend(owner: VectorBackfillSuspensionOwner) {
+        owners.insert(owner)
+    }
+
+    /// Releases `owner`. Returns `true` only when the ledger transitions from suspended
+    /// to fully resumed (no remaining owners).
+    @discardableResult
+    mutating func resume(owner: VectorBackfillSuspensionOwner) -> Bool {
+        guard !owners.isEmpty else { return false }
+        owners.remove(owner)
+        return owners.isEmpty
+    }
+}
+
+/// Serializes synchronous suspend/resume transitions into strict FIFO async execution so
+/// a rapid `suspend()` followed by `defer { resume() }` can never reorder across unstructured Tasks.
+final class SerializedSuspensionQueue: @unchecked Sendable {
+    enum Action: Sendable, Equatable {
+        case suspend
+        case resume
+    }
+
+    private let lock = NSLock()
+    private var pending: [Action] = []
+    private var draining = false
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    private let performSuspend: @Sendable () async -> Void
+    private let performResume: @Sendable () async -> Void
+
+    init(
+        suspend: @escaping @Sendable () async -> Void,
+        resume: @escaping @Sendable () async -> Void
+    ) {
+        self.performSuspend = suspend
+        self.performResume = resume
+    }
+
+    func enqueue(_ action: Action) {
+        let shouldStart = lock.withLock { () -> Bool in
+            pending.append(action)
+            guard !draining else { return false }
+            draining = true
+            return true
+        }
+        if shouldStart {
+            Task { [self] in await drain() }
+        }
+    }
+
+    func waitUntilIdle() async {
+        await withCheckedContinuation { continuation in
+            let alreadyIdle = lock.withLock { () -> Bool in
+                if !draining && pending.isEmpty {
+                    return true
+                }
+                drainWaiters.append(continuation)
+                return false
+            }
+            if alreadyIdle {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func dequeueNext() -> (action: Action?, waiters: [CheckedContinuation<Void, Never>]) {
+        lock.withLock {
+            if pending.isEmpty {
+                draining = false
+                let waiters = drainWaiters
+                drainWaiters.removeAll()
+                return (nil, waiters)
+            }
+            return (pending.removeFirst(), [])
+        }
+    }
+
+    private func drain() async {
+        while true {
+            let step = dequeueNext()
+            if let next = step.action {
+                switch next {
+                case .suspend: await performSuspend()
+                case .resume: await performResume()
+                }
+            } else {
+                for waiter in step.waiters {
+                    waiter.resume()
+                }
+                return
+            }
+        }
+    }
+}
+
 struct AIComputeVectorBackfillHooks: Sendable {
     let suspendAndDrain: @Sendable () async -> Void
     let resume: @Sendable () async -> Void

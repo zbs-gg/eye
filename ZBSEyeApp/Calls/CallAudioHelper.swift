@@ -530,6 +530,7 @@ private final class CallAudioHelperRuntime {
         var system: SystemAudioCaptureEngine?
         var microphoneTask: Task<Void, Never>?
         var systemTask: Task<Void, Never>?
+        var watchdogTask: Task<Void, Never>?
     }
 
     private var active: ActiveSession?
@@ -706,7 +707,7 @@ private final class CallAudioHelperRuntime {
         active = ActiveSession(callID: callID, requested: requested, actual: .none,
             startedAtMs: startedAtMs, mediaGeneration: mediaGeneration,
             baselines: baselines, spool: spool, microphone: microphone, system: system,
-            microphoneTask: nil, systemTask: nil)
+            microphoneTask: nil, systemTask: nil, watchdogTask: nil)
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         var actual = CallSourceSelection.none
@@ -718,19 +719,9 @@ private final class CallAudioHelperRuntime {
                 let stream = try engine.start()
                 actual = CallSourceSelection(me: true, system: false)
                 active?.actual = actual
-                active?.microphoneTask = Task { [weak self] in
+                active?.microphoneTask = Task {
                     for await frame in stream {
                         _ = await spool.consume(frame)
-                        let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
-                        if nowMs - startedAtMs >= CallRunawayWatchdogPolicy.manualMaxDurationMs {
-                            Task { @MainActor [weak self] in
-                                _ = try? await self?.finish(
-                                    CallAudioHelperRequest(action: .finish, callID: callID),
-                                    abort: false
-                                )
-                            }
-                            break
-                        }
                     }
                 }
             } catch { Log.audio.error("call_microphone_start_failed: \(error.localizedDescription, privacy: .public)") }
@@ -747,19 +738,9 @@ private final class CallAudioHelperRuntime {
                 }
                 actual = CallSourceSelection(me: active?.actual.me == true, system: true)
                 active?.actual = actual
-                active?.systemTask = Task { [weak self] in
+                active?.systemTask = Task {
                     for await frame in stream {
                         _ = await spool.consume(frame)
-                        let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
-                        if nowMs - startedAtMs >= CallRunawayWatchdogPolicy.manualMaxDurationMs {
-                            Task { @MainActor [weak self] in
-                                _ = try? await self?.finish(
-                                    CallAudioHelperRequest(action: .finish, callID: callID),
-                                    abort: false
-                                )
-                            }
-                            break
-                        }
                     }
                 }
             } catch { Log.audio.error("call_system_audio_start_failed: \(error.localizedDescription, privacy: .public)") }
@@ -772,6 +753,29 @@ private final class CallAudioHelperRuntime {
         if actual.isEmpty {
             _ = try await finish(CallAudioHelperRequest(action: .abort, callID: callID), abort: true)
             return .failure("no_available_source")
+        }
+        // Single session-scoped crash-backstop watchdog that survives mid-call `restartSource`
+        // and carries a +5 min buffer above the GUI 8h cap so a live GUI always finishes cleanly.
+        active?.watchdogTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled,
+                      let self,
+                      let live = self.active,
+                      live.callID == callID,
+                      !self.stopping else { return }
+                let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+                if nowMs - live.startedAtMs >= CallRunawayWatchdogPolicy.helperBackstopMaxDurationMs {
+                    Log.audio.warning("call_audio_helper_backstop_duration_limit callID=\(callID)")
+                    Task { @MainActor [weak self] in
+                        _ = try? await self?.finish(
+                            CallAudioHelperRequest(action: .finish, callID: callID),
+                            abort: false
+                        )
+                    }
+                    return
+                }
+            }
         }
         if requested.me, !actual.me {
             Task { @MainActor [weak self] in
@@ -831,6 +835,7 @@ private final class CallAudioHelperRuntime {
         defer { finishInProgress = false }
         stopping = true
         lifecycleGeneration &+= 1
+        active.watchdogTask?.cancel()
         let stateStore = (try? StorageLocation.requireAvailableDataRoot()).map {
             CallAudioHelperStateStore(dataRoot: $0)
         }

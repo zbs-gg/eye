@@ -146,7 +146,7 @@ CLI modes (single binary): `--mcp-read-only` (new least-privilege MCP setup), le
   process or explicit user exclusion receives this exemption. Protected window IDs are part of the snapshot
   reattested before/after asynchronous capture and before writing; a changed snapshot invalidates the stream
   and discards work. An unrepresentable private window pauses capture instead of exhausting repair retries.
-  Refresh SCK inventory within three seconds and rebind when exclusions change. The live dot requires fresh
+  Refresh SCK inventory within 30 seconds and rebind when exclusions change. The live dot requires fresh
   verified compositor progress; `Last saved` advances only after a committed Timeline write.
 - **Static pixels are healthy.** The persistent stream proves liveness from current complete/idle compositor
   events, not from pixel changes. A real stall or start/update/stop failure opens a durable coverage interval and

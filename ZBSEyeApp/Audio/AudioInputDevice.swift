@@ -55,7 +55,7 @@ enum AudioInputSelectionPolicy {
                 bluetooth: bluetooth,
                 allowBluetoothDefault: allowBluetoothDefault
             ) ?? availableUIDs.filter { !bluetooth.contains($0) }.sorted().first
-              ?? availableUIDs.sorted().first
+              ?? (allowBluetoothDefault ? availableUIDs.sorted().first : nil)
             return (fallback, true)
         }
         let selected = select(
@@ -65,6 +65,24 @@ enum AudioInputSelectionPolicy {
             allowBluetoothDefault: allowBluetoothDefault
         )
         return (selected, false)
+    }
+
+    /// A pinned virtual output device (such as KrispAudioDeviceSpeaker) is only safe for a
+    /// device-scoped process tap when it is alive AND currently active (either macOS's default
+    /// output device or actively running audio somewhere). Otherwise a stale virtual driver left
+    /// installed on the Mac would record 100% silence while real audio plays on AirPods/speakers.
+    static func shouldUsePinnedOutputDevice(
+        pinnedUID: String?,
+        defaultOutputUID: String?,
+        isAlive: Bool,
+        isRunningSomewhere: Bool
+    ) -> Bool {
+        guard let pinned = pinnedUID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !pinned.isEmpty,
+              isAlive else {
+            return false
+        }
+        return pinned == defaultOutputUID || isRunningSomewhere
     }
 }
 
@@ -91,6 +109,27 @@ enum AudioInputDevices {
                   !ids(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty,
                   let candidateUID = string(id, kAudioDevicePropertyDeviceUID) else { continue }
             if candidateUID == trimmed { return true }
+        }
+        return false
+    }
+
+    static func shouldUsePinnedOutputDevice(uid: String) -> Bool {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let defaultOutputID = uint(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
+        let defaultOutputUID = defaultOutputID.flatMap { string(AudioObjectID($0), kAudioDevicePropertyDeviceUID) }
+        for id in ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices) {
+            guard uint(id, kAudioDevicePropertyDeviceIsAlive) == 1,
+                  !ids(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty,
+                  let candidateUID = string(id, kAudioDevicePropertyDeviceUID),
+                  candidateUID == trimmed else { continue }
+            let isRunning = uint(id, kAudioDevicePropertyDeviceIsRunningSomewhere) == 1
+            return AudioInputSelectionPolicy.shouldUsePinnedOutputDevice(
+                pinnedUID: trimmed,
+                defaultOutputUID: defaultOutputUID,
+                isAlive: true,
+                isRunningSomewhere: isRunning
+            )
         }
         return false
     }

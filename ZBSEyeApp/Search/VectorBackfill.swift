@@ -16,7 +16,8 @@ actor VectorBackfill {
     private let embedder: EmbeddingService
     private var running = false
     private weak var computeCoordinator: AIComputeCoordinator?
-    private var suspended = false
+    private var suspensionLedger = VectorBackfillSuspensionLedger()
+    private var suspended: Bool { suspensionLedger.isSuspended }
     private var activeWorkSections = 0
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
@@ -58,17 +59,16 @@ actor VectorBackfill {
 
     /// Stops admitting durable-queue work and acknowledges only after the
     /// current DB/embed section has reached a safe boundary.
-    func suspendAndDrain() async {
-        suspended = true
+    func suspendAndDrain(owner: VectorBackfillSuspensionOwner = .computeCoordinator) async {
+        suspensionLedger.suspend(owner: owner)
         if activeWorkSections > 0 {
             await withCheckedContinuation { drainWaiters.append($0) }
         }
         await embedder.unload()
     }
 
-    func resume() {
-        guard suspended else { return }
-        suspended = false
+    func resume(owner: VectorBackfillSuspensionOwner = .computeCoordinator) {
+        guard suspensionLedger.resume(owner: owner) else { return }
         let waiters = resumeWaiters
         resumeWaiters.removeAll()
         for waiter in waiters { waiter.resume() }

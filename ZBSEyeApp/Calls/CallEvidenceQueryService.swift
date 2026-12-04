@@ -958,7 +958,12 @@ actor CallEvidenceQueryService {
                 )
                 let intervals = try CallSpeakerIntervalRow.fetchAll(
                     db,
-                    sql: "SELECT * FROM call_speaker_intervals WHERE revisionId = ? ORDER BY startMs, id",
+                    sql: """
+                        SELECT * FROM call_speaker_intervals
+                        WHERE revisionId = ?
+                        ORDER BY startMs, id
+                        LIMIT \(Self.maximumSpeakerIntervals + 1)
+                        """,
                     arguments: [speakerRevID]
                 )
                 speakers = Self.speakerProjection(

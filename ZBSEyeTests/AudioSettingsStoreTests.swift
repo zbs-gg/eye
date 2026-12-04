@@ -213,6 +213,21 @@ final class AudioSettingsStoreTests: XCTestCase {
         XCTAssertEqual(exclusionChanges, [Set(["com.example.Picked"])])
     }
 
+    func testResettingPreferredMicrophoneToAutoAlsoClearsLegacyOutputDevicePin() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("KrispAudioDeviceMic", forKey: AudioInputDevices.preferredInputDeviceUIDKey)
+        defaults.set("KrispAudioDeviceSpeaker", forKey: AudioInputDevices.preferredOutputDeviceUIDKey)
+
+        let store = makeStore(defaults: defaults)
+        XCTAssertEqual(store.preferredInputDeviceUID, "KrispAudioDeviceMic")
+
+        store.preferredInputDeviceUID = nil
+
+        XCTAssertNil(defaults.string(forKey: AudioInputDevices.preferredInputDeviceUIDKey))
+        XCTAssertNil(defaults.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey))
+    }
+
     private func makeDefaults() throws -> (UserDefaults, String) {
         let suite = "AudioSettingsStoreTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

@@ -272,11 +272,15 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         let tapDescription: CATapDescription
         if let rawOutputUID = UserDefaults.standard.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawOutputUID.isEmpty,
-           AudioInputDevices.hasAliveOutputDevice(uid: rawOutputUID) {
-            // Capture the calling app's virtual speaker before its relay plays
-            // the mix on physical headphones. Never count both relay legs.
-            tapDescription = CATapDescription(excludingProcesses: [], deviceUID: rawOutputUID, stream: 0)
+           !rawOutputUID.isEmpty {
+            if AudioInputDevices.shouldUsePinnedOutputDevice(uid: rawOutputUID) {
+                // Capture the calling app's virtual speaker before its relay plays
+                // the mix on physical headphones. Never count both relay legs.
+                tapDescription = CATapDescription(excludingProcesses: [], deviceUID: rawOutputUID, stream: 0)
+            } else {
+                Log.audio.warning("system_audio_pinned_output_inactive_fallback_global")
+                tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            }
         } else {
             tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         }
