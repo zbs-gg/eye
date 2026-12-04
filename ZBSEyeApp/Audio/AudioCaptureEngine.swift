@@ -28,11 +28,19 @@ final class AudioCaptureEngine {
     private var nextIngressSequence: Int64 = 0
     private var lastAcceptedIngressSequence: Int64?
     private var completedGaps: [AudioIngressGap] = []
+    private let explicitDeviceUID: String?
+    private let allowBluetoothDefault: Bool
     private(set) var inputDeviceUID: String?
     var onConfigurationChange: (@Sendable () -> Void)?
 
-    init(config: AudioConfig, inputDeviceUID: String? = nil) {
+    init(
+        config: AudioConfig,
+        inputDeviceUID: String? = nil,
+        allowBluetoothDefault: Bool = false
+    ) {
         self.config = config
+        self.explicitDeviceUID = inputDeviceUID
+        self.allowBluetoothDefault = allowBluetoothDefault
         self.inputDeviceUID = inputDeviceUID
     }
 
@@ -51,7 +59,10 @@ final class AudioCaptureEngine {
         guard stop().isConfirmedStopped else {
             throw AudioEngineError.engineStartFailed("The previous microphone is still stopping.")
         }
-        let device = try AudioInputDevices.resolve(pinnedUID: inputDeviceUID)
+        let device = try AudioInputDevices.resolve(
+            pinnedUID: explicitDeviceUID,
+            allowBluetoothDefault: allowBluetoothDefault
+        )
         inputDeviceUID = device.uid
         epoch += 1
         let publisher = AudioIngressPublisher(source: .me, epoch: epoch,

@@ -211,10 +211,12 @@ actor FramePipeline {
             cachedProtectedApplicationSnapshot = nil
             cachedUserIgnoredApplicationSnapshot = nil
         }
-        // Reconcile WindowServer window evidence independently of this cache.
-        // A newly created authentication window changes the snapshot immediately.
+        // KVO runningApplications and display-parameter observers already invalidate this cache
+        // immediately on privacy or display topology changes; a 30s background TTL avoids hammering
+        // WindowServer with SCShareableContent IPC every 3 seconds (which can trigger CoreAudio
+        // ClientTimeout glitches in GPU-accelerated apps like Chrome).
         if let c = cachedContent, let cachedContentAt,
-           ContinuousClock.now - cachedContentAt < .seconds(3) { return c }
+           ContinuousClock.now - cachedContentAt < .seconds(30) { return c }
         let c = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         guard contentEpoch.contains(expectedEpoch) else { throw CaptureError.staleGeneration }
         cachedContentAt = .now
@@ -364,6 +366,22 @@ actor FramePipeline {
                     throw CaptureError.streamStopUnconfirmed
                 }
                 continue
+            }
+
+            // Fast-path: keep the healthy live stream without calling SCShareableContent when the
+            // display, privacy snapshots, and cached inventory are unchanged and fresh.
+            if let activeStream,
+               (displayID == nil || activeStream.displayID == displayID),
+               cachedProtectedApplicationSnapshot == protectedApplicationSnapshot,
+               cachedUserIgnoredApplicationSnapshot == userIgnoredApplicationSnapshot,
+               let cachedContentAt,
+               ContinuousClock.now - cachedContentAt < .seconds(30),
+               streamOutput.isCurrentAndPublished(
+                   stream: activeStream.stream,
+                   generation: activeStream.generation,
+                   eventRevision: eventRevision
+               ) {
+                return activeStream
             }
 
             let expectedEpoch = contentEpoch.value

@@ -83,6 +83,58 @@ enum CallAudioBrowserRootResolution {
 }
 
 enum CallAudioVisibleRootResolution {
+    struct RunningApplicationEntry: Equatable, Sendable {
+        let pid: Int32
+        let bundleID: String
+        let localizedName: String?
+    }
+
+    private static let webKitHelperSuffixes: [String] = [
+        " graphics and media",
+        " web content",
+        " networking",
+        " gpu",
+    ]
+
+    static func isWebKitXPCHelper(bundleID: String?) -> Bool {
+        guard let bundleID else { return false }
+        return bundleID.hasPrefix("com.apple.WebKit.")
+    }
+
+    /// WebKit XPC helpers (`com.apple.WebKit.GPU`, etc.) run under launchd (`ppid = 1`) and
+    /// carry process names like `"Handy Graphics and Media"` or `"Safari Graphics and Media"`.
+    /// Fold them to their visible host application so `autoCallExcludedApps` and browser
+    /// classification apply to the real host instead of leaking `com.apple.WebKit.GPU`.
+    static func webKitHostAncestor(
+        audioProcessBundleID: String?,
+        executableName: String?,
+        runningApplications: [RunningApplicationEntry]
+    ) -> CallAudioProcessAncestor? {
+        guard isWebKitXPCHelper(bundleID: audioProcessBundleID),
+              let rawName = executableName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawName.isEmpty else { return nil }
+        let lowered = rawName.lowercased()
+        guard let suffix = webKitHelperSuffixes.first(where: { lowered.hasSuffix($0) }) else {
+            return nil
+        }
+        let hostName = String(rawName.dropLast(suffix.count))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostName.isEmpty else { return nil }
+
+        let matches = runningApplications.filter { entry in
+            guard let appName = entry.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !appName.isEmpty else { return false }
+            return appName.caseInsensitiveCompare(hostName) == .orderedSame
+        }.sorted { $0.pid < $1.pid }
+
+        guard let host = matches.first else { return nil }
+        return CallAudioProcessAncestor(
+            pid: host.pid,
+            bundleID: host.bundleID,
+            executableName: host.localizedName
+        )
+    }
+
     /// Detached app helpers are not always parented by their visible application. Resolve common
     /// helper namespaces only against an exact bundle id currently exposed by NSWorkspace.
     static func rootAncestor(

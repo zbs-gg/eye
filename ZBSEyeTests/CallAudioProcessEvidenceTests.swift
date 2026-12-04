@@ -457,6 +457,58 @@ final class CallAudioProcessEvidenceTests: XCTestCase {
         )
     }
 
+    func testWebKitXPCHelperFoldsToVisibleHostApplicationAndOrphanReturnsNil() {
+        let running: [CallAudioVisibleRootResolution.RunningApplicationEntry] = [
+            .init(pid: 101, bundleID: "com.pais.handy", localizedName: "Handy"),
+            .init(pid: 202, bundleID: "com.raycast.macos", localizedName: "Raycast"),
+            .init(pid: 303, bundleID: "com.apple.Safari", localizedName: "Safari"),
+        ]
+
+        let handyHost = CallAudioVisibleRootResolution.webKitHostAncestor(
+            audioProcessBundleID: "com.apple.WebKit.GPU",
+            executableName: "Handy Graphics and Media",
+            runningApplications: running
+        )
+        XCTAssertEqual(
+            handyHost,
+            CallAudioProcessAncestor(pid: 101, bundleID: "com.pais.handy", executableName: "Handy")
+        )
+
+        // When appended to ancestry, owner resolution folds to the excluded host bundle ID.
+        let owner = CallAudioOwnerResolution.resolve(
+            ancestors: [
+                CallAudioProcessAncestor(pid: 999, bundleID: "com.apple.WebKit.GPU", executableName: "Handy Graphics and Media"),
+                handyHost!,
+            ],
+            currentProcessID: 1
+        )
+        XCTAssertEqual(owner?.bundleID, "com.pais.handy")
+        XCTAssertEqual(owner?.rootPID, 101)
+
+        let raycastHost = CallAudioVisibleRootResolution.webKitHostAncestor(
+            audioProcessBundleID: "com.apple.WebKit.GPU",
+            executableName: "Raycast Graphics and Media",
+            runningApplications: running
+        )
+        XCTAssertEqual(raycastHost?.bundleID, "com.raycast.macos")
+
+        let safariHost = CallAudioVisibleRootResolution.webKitHostAncestor(
+            audioProcessBundleID: "com.apple.WebKit.GPU",
+            executableName: "Safari Graphics and Media",
+            runningApplications: running
+        )
+        XCTAssertEqual(safariHost?.bundleID, "com.apple.Safari")
+
+        // Orphan WebKit helper without a running host application returns nil and is ignored.
+        XCTAssertNil(
+            CallAudioVisibleRootResolution.webKitHostAncestor(
+                audioProcessBundleID: "com.apple.WebKit.GPU",
+                executableName: "UnknownApp Graphics and Media",
+                runningApplications: running
+            )
+        )
+    }
+
     func testChatGPTAndKrispProduceOneCallOwnedAndNamedByChatGPT() {
         let chatGPT = CallAudioApplicationGroup(
             rootPID: 10,

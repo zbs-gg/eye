@@ -428,7 +428,7 @@ actor MeetingDetector {
         var freshCollectionSucceeded = false
         var freshIdleIsAuthoritative = false
         if resumeIfMicrophoneActive || stableIdleWasPreviouslyObserved {
-            let bundleIDsByPID = await MainActor.run { Self.runningApplicationBundleIDs() }
+            let runningApps = await MainActor.run { Self.runningApplicationsSnapshot() }
             var freshCollection = AudioProcessCollection(
                 succeeded: false,
                 inputStateAuthoritative: false,
@@ -439,7 +439,7 @@ actor MeetingDetector {
             // chance to release the single HAL gate, then retry without ever queuing C calls.
             for attempt in 0..<3 {
                 freshCollection = await Self.collectAudioProcessEvidenceOffActor(
-                    bundleIDsByPID: bundleIDsByPID
+                    runningApplications: runningApps
                 )
                 if freshCollection.succeeded { break }
                 if attempt < 2 { try? await Task.sleep(for: .milliseconds(50)) }
@@ -692,12 +692,12 @@ actor MeetingDetector {
         guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
         }
-        let bundleIDsByPID = await MainActor.run { Self.runningApplicationBundleIDs() }
+        let runningApps = await MainActor.run { Self.runningApplicationsSnapshot() }
         guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
         }
         let collection = await Self.collectAudioProcessEvidenceOffActor(
-            bundleIDsByPID: bundleIDsByPID
+            runningApplications: runningApps
         )
         guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
@@ -2318,18 +2318,23 @@ actor MeetingDetector {
     // MARK: CoreAudio and process ownership
 
     @MainActor
-    private static func runningApplicationBundleIDs() -> [Int32: String] {
-        var result: [Int32: String] = [:]
-        for application in NSWorkspace.shared.runningApplications {
-            guard let bundleID = application.bundleIdentifier else { continue }
-            result[Int32(application.processIdentifier)] = bundleID
+    private static func runningApplicationsSnapshot() -> [CallAudioVisibleRootResolution.RunningApplicationEntry] {
+        NSWorkspace.shared.runningApplications.compactMap { application in
+            guard let bundleID = application.bundleIdentifier else { return nil }
+            return CallAudioVisibleRootResolution.RunningApplicationEntry(
+                pid: Int32(application.processIdentifier),
+                bundleID: bundleID,
+                localizedName: application.localizedName
+            )
         }
-        return result
     }
 
     private static func collectAudioProcessEvidence(
-        bundleIDsByPID: [Int32: String]
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
     ) -> AudioProcessCollection {
+        let bundleIDsByPID = Dictionary(
+            uniqueKeysWithValues: runningApplications.map { ($0.pid, $0.bundleID) }
+        )
         guard let objects = processObjects() else {
             return AudioProcessCollection(
                 succeeded: false,
@@ -2376,6 +2381,19 @@ actor MeetingDetector {
             guard !CallAudioOwnerResolution.isExcludedExecutableName(
                 ancestry.first?.executableName
             ) else { continue }
+            if CallAudioVisibleRootResolution.isWebKitXPCHelper(bundleID: audioProcessBundleID) {
+                guard let webKitHost = CallAudioVisibleRootResolution.webKitHostAncestor(
+                    audioProcessBundleID: audioProcessBundleID,
+                    executableName: ancestry.first?.executableName,
+                    runningApplications: runningApplications
+                ) else {
+                    // An orphan WebKit XPC process without a matching host app must never open a Call.
+                    continue
+                }
+                if !ancestry.contains(where: { $0.pid == webKitHost.pid }) {
+                    ancestry.append(webKitHost)
+                }
+            }
             if let browserRoot = CallAudioBrowserRootResolution.rootAncestor(
                 audioProcessBundleID: audioProcessBundleID,
                 runningApplicationBundleIDs: bundleIDsByPID
@@ -2420,7 +2438,7 @@ actor MeetingDetector {
     /// HAL and proc ancestry are synchronous C APIs. Keep them off the actor executor so the UI can
     /// always service "This isn't a call", release, and shutdown even if coreaudiod is unhealthy.
     private static func collectAudioProcessEvidenceOffActor(
-        bundleIDsByPID: [Int32: String]
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
     ) async -> AudioProcessCollection {
         guard audioEvidencePollGate.begin() else {
             // A previous synchronous HAL call is still stuck. Do not queue unbounded work behind
@@ -2436,7 +2454,7 @@ actor MeetingDetector {
         return await withCheckedContinuation { continuation in
             let completion = AudioEvidenceCompletion()
             audioEvidenceQueue.async {
-                let result = collectAudioProcessEvidence(bundleIDsByPID: bundleIDsByPID)
+                let result = collectAudioProcessEvidence(runningApplications: runningApplications)
                 audioEvidencePollGate.finish()
                 completion.resume(
                     continuation,

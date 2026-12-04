@@ -106,7 +106,10 @@ struct RecordingPrivacySettingsView: View {
             .frame(maxWidth: 720)
         }
         .navigationTitle("Recording & privacy")
-        .task { await env.audioSettings.refreshHealth(env.audio) }
+        .task {
+            env.audioSettings.refreshAvailableInputDevices()
+            await env.audioSettings.refreshHealth(env.audio)
+        }
     }
 
     private var audioGroup: some View {
@@ -119,6 +122,24 @@ struct RecordingPrivacySettingsView: View {
             }
             .pickerStyle(.segmented)
             Text(callRecordingModeSummary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+            Picker("Microphone", selection: Binding(
+                get: { audio.preferredInputDeviceUID ?? "" },
+                set: { audio.preferredInputDeviceUID = $0.isEmpty ? nil : $0 }
+            )) {
+                Text("Auto (Recommended)").tag("")
+                ForEach(audio.availableInputDevices) { device in
+                    Text(device.name).tag(device.uid)
+                }
+                if let pinned = audio.preferredInputDeviceUID,
+                   !audio.availableInputDevices.contains(where: { $0.uid == pinned }) {
+                    Text("\(pinned) (Unavailable — using Auto)").tag(pinned)
+                }
+            }
+            Text("Auto follows the microphone used by your call app and falls back if a saved device is disconnected.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

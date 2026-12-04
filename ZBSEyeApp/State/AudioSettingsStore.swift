@@ -137,6 +137,30 @@ final class AudioSettingsStore {
     var health: TranscriptionHealth?
     var micEngineFailed = false
 
+    /// Explicit preferred microphone UID persisted in UserDefaults (`nil` = automatic selection).
+    var preferredInputDeviceUID: String? {
+        didSet {
+            let normalized = Self.nonEmpty(preferredInputDeviceUID)
+            if preferredInputDeviceUID != normalized {
+                preferredInputDeviceUID = normalized
+                return
+            }
+            guard preferredInputDeviceUID != oldValue else { return }
+            if let normalized {
+                defaults.set(normalized, forKey: AudioInputDevices.preferredInputDeviceUIDKey)
+            } else {
+                defaults.removeObject(forKey: AudioInputDevices.preferredInputDeviceUIDKey)
+            }
+        }
+    }
+
+    /// Snapshot of currently connected input devices for Settings UI.
+    private(set) var availableInputDevices: [AudioInputDevice] = []
+
+    func refreshAvailableInputDevices() {
+        availableInputDevices = AudioInputDevices.listAvailableInputs()
+    }
+
     /// Apps that may still appear in screen history but must not automatically create a Call when
     /// they use the microphone. Order is insertion-stable for a calm Settings UI.
     private(set) var autoCallExcludedBundleIDs: [String] {
@@ -241,6 +265,7 @@ final class AudioSettingsStore {
         defaults = d
         self.applicationNameLookup = applicationNameLookup
         self.applicationPicker = applicationPicker
+        preferredInputDeviceUID = Self.nonEmpty(d.string(forKey: AudioInputDevices.preferredInputDeviceUIDKey))
         recordSystemAudio = (d.object(forKey: Self.sysKey) == nil) ? true : d.bool(forKey: Self.sysKey)
         migrationNudgeSeen = d.bool(forKey: Self.nudgeKey)
         if let raw = d.string(forKey: Self.callRecordingModeKey),

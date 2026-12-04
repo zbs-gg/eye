@@ -614,7 +614,7 @@ private final class CallAudioHelperRuntime {
         starting = true
         defer { starting = false }
         stopping = false
-        let inputUID = request.inputDeviceUID ?? (requested.me ? (try? AudioInputDevices.resolve().uid) : nil)
+        let inputUID = request.inputDeviceUID ?? (requested.me ? (try? AudioInputDevices.resolve(allowBluetoothDefault: true).uid) : nil)
         let dataRoot = try StorageLocation.requireAvailableDataRoot()
         let database = try ZBSEyeDatabase(
             path: ZBSEyeDatabase.defaultURL().path,
@@ -646,7 +646,13 @@ private final class CallAudioHelperRuntime {
             resumePoint: resumePoint
         )
         let config = AudioConfig()
-        let microphone = requested.me ? AudioCaptureEngine(config: config, inputDeviceUID: inputUID) : nil
+        let microphone = requested.me
+            ? AudioCaptureEngine(
+                config: config,
+                inputDeviceUID: request.inputDeviceUID,
+                allowBluetoothDefault: true
+            )
+            : nil
         let system = requested.system ? SystemAudioCaptureEngine(config: config) : nil
         // Publish ownership BEFORE the first asynchronous OS start. A Stop
         // arriving during that start must reach its pending lifecycle token.
@@ -840,7 +846,17 @@ private final class CallAudioHelperRuntime {
                   lifecycleGeneration == generation else { return }
             switch source {
             case .me:
-                let engine = session.microphone ?? AudioCaptureEngine(config: AudioConfig())
+                if let existing = session.microphone, !existing.stop().isConfirmedStopped {
+                    delay = min(delay * 2, .seconds(10))
+                    continue
+                }
+                // Re-resolve against currently alive audio devices so switching to AirPods or
+                // unplugging a USB microphone mid-call never loops on a stale device UID.
+                let engine = AudioCaptureEngine(
+                    config: AudioConfig(),
+                    inputDeviceUID: nil,
+                    allowBluetoothDefault: true
+                )
                 engine.onConfigurationChange = { [weak self] in
                     Task { @MainActor in
                         await self?.restartSource(.me, callID: callID)

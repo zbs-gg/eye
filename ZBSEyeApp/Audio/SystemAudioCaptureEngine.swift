@@ -270,10 +270,13 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         // exclusion list preserves the authoritative system track without a
         // normal Call feedback path.
         let tapDescription: CATapDescription
-        if let outputUID = UserDefaults.standard.string(forKey: "zbseye.audio.outputDeviceUID") {
+        if let rawOutputUID = UserDefaults.standard.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOutputUID.isEmpty,
+           AudioInputDevices.hasAliveOutputDevice(uid: rawOutputUID) {
             // Capture the calling app's virtual speaker before its relay plays
             // the mix on physical headphones. Never count both relay legs.
-            tapDescription = CATapDescription(excludingProcesses: [], deviceUID: outputUID, stream: 0)
+            tapDescription = CATapDescription(excludingProcesses: [], deviceUID: rawOutputUID, stream: 0)
         } else {
             tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         }

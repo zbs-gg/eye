@@ -5,8 +5,45 @@ import CEyeAudio
 final class AudioCaptureSafetyTests: XCTestCase {
     func testWrongBluetoothDefaultDoesNotOverrideCallInput() {
         XCTAssertEqual(AudioInputSelectionPolicy.select(active: ["Krisp"], defaultUID: "BT", bluetooth: ["BT"]), "Krisp")
-        XCTAssertNil(AudioInputSelectionPolicy.select(active: [], defaultUID: "BT", bluetooth: ["BT"]))
-        XCTAssertNil(AudioInputSelectionPolicy.select(active: ["USB", "Krisp"], defaultUID: "BT", bluetooth: ["BT"]))
+        XCTAssertNil(AudioInputSelectionPolicy.select(active: [], defaultUID: "BT", bluetooth: ["BT"], allowBluetoothDefault: false))
+        XCTAssertEqual(AudioInputSelectionPolicy.select(active: [], defaultUID: "BT", bluetooth: ["BT"], allowBluetoothDefault: true), "BT")
+        XCTAssertEqual(AudioInputSelectionPolicy.select(active: ["USB", "Krisp"], defaultUID: "BT", bluetooth: ["BT"]), "Krisp")
+        XCTAssertEqual(AudioInputSelectionPolicy.select(active: ["USB", "BT"], defaultUID: "BT", bluetooth: ["BT"]), "BT")
+    }
+
+    func testUnavailablePinnedMicrophoneFallsBackAutomaticallyInsteadOfFailing() {
+        let missingKrisp = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: "KrispAudioDeviceMic",
+            availableUIDs: ["BuiltInMic", "AirPodsBT"],
+            active: [],
+            defaultUID: "BuiltInMic",
+            bluetooth: ["AirPodsBT"],
+            allowBluetoothDefault: true
+        )
+        XCTAssertEqual(missingKrisp.uid, "BuiltInMic")
+        XCTAssertTrue(missingKrisp.fellBackFromMissingPin)
+
+        let livePin = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: "BuiltInMic",
+            availableUIDs: ["BuiltInMic", "AirPodsBT"],
+            active: ["AirPodsBT"],
+            defaultUID: "AirPodsBT",
+            bluetooth: ["AirPodsBT"],
+            allowBluetoothDefault: true
+        )
+        XCTAssertEqual(livePin.uid, "BuiltInMic")
+        XCTAssertFalse(livePin.fellBackFromMissingPin)
+
+        let missingPinBluetoothOnly = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: "KrispAudioDeviceMic",
+            availableUIDs: ["AirPodsBT"],
+            active: [],
+            defaultUID: "AirPodsBT",
+            bluetooth: ["AirPodsBT"],
+            allowBluetoothDefault: true
+        )
+        XCTAssertEqual(missingPinBluetoothOnly.uid, "AirPodsBT")
+        XCTAssertTrue(missingPinBluetoothOnly.fellBackFromMissingPin)
     }
 
     func testFailedTeardownRemainsFailedUntilTheActualResourceIsReleased() {

@@ -1,34 +1,107 @@
 import Foundation
 import CoreAudio
 
-struct AudioInputDevice: Sendable, Equatable {
+struct AudioInputDevice: Sendable, Equatable, Identifiable {
     let id: AudioObjectID
     let uid: String
+    let name: String
     let sampleRate: Double
     let isBluetooth: Bool
 }
 
 enum AudioInputSelectionPolicy {
-    /// Follow the actual external input when it is unambiguous. A default
-    /// Bluetooth input is never opened merely because an unrelated app uses USB.
-    static func select(active: Set<String>, defaultUID: String?, bluetooth: Set<String>) -> String? {
+    /// Follow the actual external input when unambiguous; deterministically break ties
+    /// across multiple active inputs without failing capture. A default Bluetooth input
+    /// is never opened for background Timeline audio, while active Calls permit it when
+    /// no other input is active (e.g., AirPods calls).
+    static func select(
+        active: Set<String>,
+        defaultUID: String?,
+        bluetooth: Set<String>,
+        allowBluetoothDefault: Bool = false
+    ) -> String? {
         if active.count == 1 { return active.first }
-        if !active.isEmpty { return nil }
-        guard let defaultUID, !bluetooth.contains(defaultUID) else { return nil }
+        if active.count > 1 {
+            if let defaultUID, active.contains(defaultUID) { return defaultUID }
+            if let nonBluetooth = active.filter({ !bluetooth.contains($0) }).sorted().first {
+                return nonBluetooth
+            }
+            return active.sorted().first
+        }
+        guard let defaultUID else { return nil }
+        if !allowBluetoothDefault, bluetooth.contains(defaultUID) { return nil }
         return defaultUID
+    }
+
+    /// Resolve an optional user-pinned input UID against live devices, falling back
+    /// cleanly to automatic selection if the pinned device (for example a removed
+    /// virtual driver like Krisp) is no longer present.
+    static func resolveUID(
+        pinnedUID: String?,
+        availableUIDs: Set<String>,
+        active: Set<String>,
+        defaultUID: String?,
+        bluetooth: Set<String>,
+        allowBluetoothDefault: Bool = false
+    ) -> (uid: String?, fellBackFromMissingPin: Bool) {
+        let trimmedPin = pinnedUID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedPin, !trimmedPin.isEmpty {
+            if availableUIDs.contains(trimmedPin) {
+                return (trimmedPin, false)
+            }
+            let fallback = select(
+                active: active.intersection(availableUIDs),
+                defaultUID: defaultUID.flatMap { availableUIDs.contains($0) ? $0 : nil },
+                bluetooth: bluetooth,
+                allowBluetoothDefault: allowBluetoothDefault
+            ) ?? availableUIDs.filter { !bluetooth.contains($0) }.sorted().first
+              ?? availableUIDs.sorted().first
+            return (fallback, true)
+        }
+        let selected = select(
+            active: active.intersection(availableUIDs),
+            defaultUID: defaultUID.flatMap { availableUIDs.contains($0) ? $0 : nil },
+            bluetooth: bluetooth,
+            allowBluetoothDefault: allowBluetoothDefault
+        )
+        return (selected, false)
     }
 }
 
 enum AudioInputDevices {
-    static func resolve(pinnedUID: String? = nil) throws -> AudioInputDevice {
+    static let preferredInputDeviceUIDKey = "zbseye.audio.inputDeviceUID"
+    static let preferredOutputDeviceUIDKey = "zbseye.audio.outputDeviceUID"
+
+    static func listAvailableInputs() -> [AudioInputDevice] {
+        ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
+            .compactMap(device)
+            .sorted {
+                if $0.name.localizedCaseInsensitiveCompare($1.name) != .orderedSame {
+                    return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+                }
+                return $0.uid < $1.uid
+            }
+    }
+
+    static func hasAliveOutputDevice(uid: String) -> Bool {
+        let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        for id in ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices) {
+            guard uint(id, kAudioDevicePropertyDeviceIsAlive) == 1,
+                  !ids(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput).isEmpty,
+                  let candidateUID = string(id, kAudioDevicePropertyDeviceUID) else { continue }
+            if candidateUID == trimmed { return true }
+        }
+        return false
+    }
+
+    static func resolve(
+        pinnedUID: String? = nil,
+        allowBluetoothDefault: Bool = false
+    ) throws -> AudioInputDevice {
         let devices = ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
             .compactMap(device)
-        if let pinnedUID = pinnedUID ?? UserDefaults.standard.string(forKey: "zbseye.audio.inputDeviceUID") {
-            guard let pinned = devices.first(where: { $0.uid == pinnedUID }) else {
-                throw AudioEngineError.engineStartFailed("The selected microphone is unavailable.")
-            }
-            return pinned
-        }
+        let configuredPin = pinnedUID ?? UserDefaults.standard.string(forKey: preferredInputDeviceUIDKey)
         let excluded = Set(UserDefaults.standard.stringArray(forKey: "zbseye.audio.autoCallExcludedApps") ?? [])
         var active = Set<String>()
         for process in ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
@@ -44,11 +117,20 @@ enum AudioInputDevices {
         }
         let defaultID = uint(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
         let defaultUID = devices.first(where: { $0.id == defaultID })?.uid
-        guard let selected = AudioInputSelectionPolicy.select(
-            active: active, defaultUID: defaultUID,
-            bluetooth: Set(devices.filter(\.isBluetooth).map(\.uid))
-        ), let result = devices.first(where: { $0.uid == selected }) else {
-            throw AudioEngineError.engineStartFailed("No unambiguous microphone is available. Select a non-Bluetooth system input or use one microphone in the calling app.")
+        let resolution = AudioInputSelectionPolicy.resolveUID(
+            pinnedUID: configuredPin,
+            availableUIDs: Set(devices.map(\.uid)),
+            active: active,
+            defaultUID: defaultUID,
+            bluetooth: Set(devices.filter(\.isBluetooth).map(\.uid)),
+            allowBluetoothDefault: allowBluetoothDefault
+        )
+        if resolution.fellBackFromMissingPin {
+            Log.audio.warning("microphone_pinned_unavailable_fallback_auto")
+        }
+        guard let selected = resolution.uid,
+              let result = devices.first(where: { $0.uid == selected }) else {
+            throw AudioEngineError.engineStartFailed("No usable microphone is available.")
         }
         return result
     }
@@ -63,9 +145,15 @@ enum AudioInputDevices {
         guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &rate) == noErr,
               rate.isFinite, rate > 0 else { return nil }
         let transport = uint(id, kAudioDevicePropertyTransportType)
-        return AudioInputDevice(id: id, uid: uid, sampleRate: rate,
+        let name = string(id, kAudioObjectPropertyName)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return AudioInputDevice(
+            id: id,
+            uid: uid,
+            name: (name?.isEmpty == false) ? name! : uid,
+            sampleRate: rate,
             isBluetooth: transport == kAudioDeviceTransportTypeBluetooth
-                || transport == kAudioDeviceTransportTypeBluetoothLE)
+                || transport == kAudioDeviceTransportTypeBluetoothLE
+        )
     }
 
     private static func address(_ selector: AudioObjectPropertySelector,
