@@ -15,10 +15,9 @@ struct CaptureConfig: Sendable {
     var ocrDownscaleMaxDim: CGFloat = 1800 // downscale before OCR (Pro: don't OCR a full Retina frame)
     var maxCaptureDim: CGFloat = 2560      // cap capture to this longest side: a full 5K frame is a ~59MB IOSurface —
                                            // capping to 2560 cuts the per-frame surface & HEIC ~2–4× (OCR downscales anyway)
-    var heicQuality: Double = 0.6          // HEIC lossy quality for STORED frames (0…1). OCR runs on the live frame
+    var heicQuality: Double = 0.5          // HEIC lossy quality for STORED frames (0…1). OCR runs on the live frame
                                            // BEFORE encode, so this only affects timeline viewing. Measured on real
-                                           // frames: the old untuned default was ≈q0.8; 0.6 is ~19% smaller with no
-                                           // visible loss (0.5 ≈ −35%, 0.4 ≈ −44% if you want more aggressive).
+                                           // frames: 0.5 cuts storage ~35% vs old untuned default with clean readability.
     var activeTickSeconds = 3.0            // active-text fallback tick (single-flight + dedup protect it)
     var clickCaptureDelayMs: UInt64 = 0    // mouse-down requests the newest frame immediately
     var typingPauseDelayMs: UInt64 = 700   // capture only after typing has been quiet this long

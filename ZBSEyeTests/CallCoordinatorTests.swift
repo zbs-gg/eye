@@ -487,6 +487,35 @@ final class CallCoordinatorTests: XCTestCase {
         XCTAssertEqual(stopCount, 1)
     }
 
+    func testRunawayWatchdogStopsAutomaticCallAfter15MinutesOfSilenceOr4HoursMax() {
+        var auto = CallRunawayWatchdogState(startedAtMs: 1_000, isAutomatic: true)
+        XCTAssertNil(auto.evaluate(nowMs: 1_000 + 14 * 60 * 1_000))
+        // Audible frame resets silence timer.
+        auto.recordFrame(rms: 0.01, observedAtMs: 1_000 + 14 * 60 * 1_000)
+        XCTAssertNil(auto.evaluate(nowMs: 1_000 + 28 * 60 * 1_000))
+        // Below-threshold frame does not reset silence timer.
+        auto.recordFrame(rms: 0.001, observedAtMs: 1_000 + 28 * 60 * 1_000)
+        XCTAssertEqual(
+            auto.evaluate(nowMs: 1_000 + 29 * 60 * 1_000),
+            .silenceTimeout
+        )
+
+        // Continuous speech still hits the 4-hour automatic hard cap.
+        var activeAuto = CallRunawayWatchdogState(startedAtMs: 1_000, isAutomatic: true)
+        let fourHours = CallRunawayWatchdogPolicy.automaticMaxDurationMs
+        activeAuto.recordFrame(rms: 0.05, observedAtMs: 1_000 + fourHours - 1_000)
+        XCTAssertNil(activeAuto.evaluate(nowMs: 1_000 + fourHours - 1))
+        XCTAssertEqual(activeAuto.evaluate(nowMs: 1_000 + fourHours), .durationLimit)
+
+        // Manual calls do not auto-stop on silence, but still obey the 8-hour hard cap.
+        let manual = CallRunawayWatchdogState(startedAtMs: 1_000, isAutomatic: false)
+        XCTAssertNil(manual.evaluate(nowMs: 1_000 + 4 * 60 * 60 * 1_000))
+        XCTAssertEqual(
+            manual.evaluate(nowMs: 1_000 + CallRunawayWatchdogPolicy.manualMaxDurationMs),
+            .durationLimit
+        )
+    }
+
     private func frame(
         source: CallAudioSource,
         epoch: Int,

@@ -394,7 +394,7 @@ actor RetentionManager {
                 GROUP BY calls.id
                 HAVING bytes > 0
             )
-            ORDER BY ts ASC, kind ASC, id ASC
+            ORDER BY CASE WHEN kind = 2 THEN 1 ELSE 0 END ASC, ts ASC, kind ASC, id ASC
             LIMIT ?
             """, arguments: [batchSize])
         guard !rows.isEmpty else { return .done }

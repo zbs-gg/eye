@@ -355,6 +355,24 @@ actor CallEvidenceQueryService {
         self.database = database
     }
 
+    func mediaBytes(callID: Int64) async throws -> Int64 {
+        guard callID > 0 else { throw CallEvidenceRequestError.invalidIdentifier }
+        return try await database.pool.read { db in
+            let audio = try Int64.fetchOne(
+                db,
+                sql: "SELECT COALESCE(SUM(bytes), 0) FROM call_audio_chunks WHERE callId = ?",
+                arguments: [callID]
+            ) ?? 0
+            let video = try Int64.fetchOne(
+                db,
+                sql: "SELECT COALESCE(SUM(bytes), 0) FROM call_video_segments WHERE callId = ?",
+                arguments: [callID]
+            ) ?? 0
+            let sum = audio.addingReportingOverflow(video)
+            return sum.overflow ? Int64.max : sum.partialValue
+        }
+    }
+
     func playbackChunks(callID: Int64, source: CallAudioSource) async throws -> [CallPlaybackChunk] {
         let snapshot = try await conversationAudio(callID: callID)
         return source == .me ? snapshot.microphone : snapshot.system

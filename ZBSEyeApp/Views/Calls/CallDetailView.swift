@@ -61,6 +61,9 @@ struct CallDetailView: View {
     @State private var trimInitialized = false
     @State private var trimInProgress = false
     @State private var showTrimConfirmation = false
+    @State private var showDeleteCallConfirmation = false
+    @State private var deleteCallInProgress = false
+    @State private var callMediaBytes: Int64 = 0
 
     @State private var playback = CallPlaybackStore()
     @State private var waveform = CallWaveformStore()
@@ -171,6 +174,19 @@ struct CallDetailView: View {
             }
         } message: {
             Text("\(CallConversationSnapshot.shortClock(trimStartSeconds))–\(CallConversationSnapshot.shortClock(trimEndSeconds)) will be permanently removed from this call. This cannot be undone.")
+        }
+        .alert("Delete this call permanently?", isPresented: $showDeleteCallConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete call", role: .destructive) {
+                Task { await deleteEntireCall() }
+            }
+        } message: {
+            if callMediaBytes > 0 {
+                let formatted = ByteCountFormatter.string(fromByteCount: callMediaBytes, countStyle: .file)
+                Text("This permanently deletes the audio, video, and transcript for this call (\(formatted)). This cannot be undone.")
+            } else {
+                Text("This permanently deletes the recording and transcript for this call. This cannot be undone.")
+            }
         }
     }
 
@@ -457,6 +473,17 @@ struct CallDetailView: View {
                 } label: {
                     Label("Trim or delete range…", systemImage: "scissors")
                 }
+                Button(role: .destructive) {
+                    Task {
+                        if let svc = env.callEvidenceQueryService {
+                            callMediaBytes = (try? await svc.mediaBytes(callID: callID)) ?? 0
+                        }
+                        showDeleteCallConfirmation = true
+                    }
+                } label: {
+                    Label("Delete call…", systemImage: "trash")
+                }
+                .disabled(deleteCallInProgress || (env.calls.isActive && env.calls.snapshot.callID == callID))
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -1138,6 +1165,19 @@ struct CallDetailView: View {
             reprocessSourceRevisionID = nil
         }
         retryGeneration &+= 1
+    }
+
+    private func deleteEntireCall() async {
+        deleteCallInProgress = true
+        playback.stop()
+        videoPlayer?.pause()
+        defer { deleteCallInProgress = false }
+        do {
+            _ = try await env.deleteCall(callID: callID)
+            env.callsLibrary?.closeDetail()
+        } catch {
+            actionErrorMessage = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
     }
 
     private func trim(evidence: CallEvidencePage) async {

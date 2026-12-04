@@ -301,6 +301,7 @@ final class AppEnvironment {
     @ObservationIgnored private var autostartTask: Task<Void, Never>?
     @ObservationIgnored private var meetingDetector: MeetingDetector?
     @ObservationIgnored private var meetingTask: Task<Void, Never>?
+    @ObservationIgnored private var callWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var meetingWakeObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var meetingSessionObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var callDetectionPolicy = CallDetectionPolicy()
@@ -1440,6 +1441,9 @@ final class AppEnvironment {
                             await spool.closeAdmission()
                             await audioCoordinator?.endExplicitCall()
                             await coordinator?.exitCallAudioPriority()
+                        },
+                        lastAudibleAtMs: {
+                            await spool.lastAudibleTimestampMs()
                         }
                     )
                 }
@@ -1523,7 +1527,8 @@ final class AppEnvironment {
                                     await coordinator?.exitCallAudioPriority()
                                     await MainActor.run { self?.recording.syncAudio() }
                                 }
-                            }
+                            },
+                            lastAudibleAtMs: remote.lastAudibleAtMs
                         )
                     }
                 )
@@ -1623,7 +1628,8 @@ final class AppEnvironment {
                             await coordinator?.exitCallAudioPriority()
                             await MainActor.run { self?.recording.syncAudio() }
                         }
-                    }
+                    },
+                    lastAudibleAtMs: remote.lastAudibleAtMs
                 )
                 let adopted = await callCoordinator.adopt(
                     resumed,
@@ -1703,6 +1709,24 @@ final class AppEnvironment {
                     let decision = self.callDetectionPolicy.reduce(evidence)
                     await self.handleCallDetection(decision, evidence: evidence)
                     if self.recording.isCapturing { self.recording.syncAudio() }
+                }
+            }
+            self.callWatchdogTask = Task { [weak self, callCoordinator] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.calls.snapshot.phase == .recording,
+                          let activeCallID = self.calls.snapshot.callID else { continue }
+                    let isAutomatic = self.automaticCallFingerprint != nil
+                    if let trigger = await callCoordinator.activeRunawayWatchdogEvaluation(
+                        isAutomatic: isAutomatic,
+                        nowMs: Self.epochMs()
+                    ) {
+                        Log.audio.warning(
+                            "call_runaway_watchdog_triggered callId=\(activeCallID) reason=\(trigger.rawValue, privacy: .public)"
+                        )
+                        await self.calls.endAndWait(reason: trigger.stopReason)
+                    }
                 }
             }
             // Transcribe the segments left without text (crash/fail) — a minute after start.
@@ -3694,6 +3718,24 @@ final class AppEnvironment {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    func deleteCall(callID: Int64) async throws -> CallEraseReport {
+        if calls.isActive, calls.snapshot.callID == callID {
+            throw CallEvidenceDeletionError.activeCallMustEnd
+        }
+        guard let deletionService = callEvidenceDeletionService else {
+            throw CallEvidenceDeletionError.cleanupIncomplete
+        }
+        let report = try await deletionService.erase(
+            callID: callID,
+            nowMs: Self.epochMs()
+        )
+        await callsLibrary?.reload()
+        if let storage {
+            await storageSettings.refresh(storage: storage)
+        }
+        return report
     }
 
     func retryCallSpeakerProcessing(callID: Int64) async -> String? {

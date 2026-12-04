@@ -45,6 +45,35 @@ struct CallAudioHelperSessionDTO: Codable, Sendable {
     let baselineSystem: Int64?
     let acceptedMe: Int64?
     let acceptedSystem: Int64?
+    let lastAudibleAtMs: Int64?
+
+    init(
+        callID: Int64,
+        requestedMe: Bool,
+        requestedSystem: Bool,
+        actualMe: Bool,
+        actualSystem: Bool,
+        startedAtMs: Int64,
+        mediaGeneration: Int,
+        baselineMe: Int64?,
+        baselineSystem: Int64?,
+        acceptedMe: Int64?,
+        acceptedSystem: Int64?,
+        lastAudibleAtMs: Int64? = nil
+    ) {
+        self.callID = callID
+        self.requestedMe = requestedMe
+        self.requestedSystem = requestedSystem
+        self.actualMe = actualMe
+        self.actualSystem = actualSystem
+        self.startedAtMs = startedAtMs
+        self.mediaGeneration = mediaGeneration
+        self.baselineMe = baselineMe
+        self.baselineSystem = baselineSystem
+        self.acceptedMe = acceptedMe
+        self.acceptedSystem = acceptedSystem
+        self.lastAudibleAtMs = lastAudibleAtMs
+    }
 }
 
 fileprivate struct CallAudioHelperPersistentSession: Codable, Sendable {
@@ -253,6 +282,12 @@ final class CallAudioHelperClient: @unchecked Sendable {
                 _ = try? await self?.send(
                     CallAudioHelperRequest(action: .abort, callID: session.callID)
                 )
+            },
+            lastAudibleAtMs: { [weak self] in
+                guard let state = await self?.status(), state.callID == session.callID else {
+                    return nil
+                }
+                return state.lastAudibleAtMs
             }
         )
     }
@@ -304,6 +339,12 @@ final class CallAudioHelperClient: @unchecked Sendable {
                 _ = try? await self?.send(
                     CallAudioHelperRequest(action: .abort, callID: request.callID)
                 )
+            },
+            lastAudibleAtMs: { [weak self] in
+                guard let fresh = await self?.status(), fresh.callID == state.callID else {
+                    return nil
+                }
+                return fresh.lastAudibleAtMs
             }
         )
     }
@@ -578,10 +619,16 @@ private final class CallAudioHelperRuntime {
     func handle(_ request: CallAudioHelperRequest) async throws -> CallAudioHelperResponse {
         switch request.action {
         case .status:
+            let dto: CallAudioHelperSessionDTO?
+            if let active {
+                dto = await sessionDTO(active)
+            } else {
+                dto = nil
+            }
             return CallAudioHelperResponse(
                 ok: true,
                 errorCode: nil,
-                session: active.map(sessionDTO),
+                session: dto,
                 coverage: nil
             )
         case .start:
@@ -671,8 +718,20 @@ private final class CallAudioHelperRuntime {
                 let stream = try engine.start()
                 actual = CallSourceSelection(me: true, system: false)
                 active?.actual = actual
-                active?.microphoneTask = Task {
-                    for await frame in stream { _ = await spool.consume(frame) }
+                active?.microphoneTask = Task { [weak self] in
+                    for await frame in stream {
+                        _ = await spool.consume(frame)
+                        let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+                        if nowMs - startedAtMs >= CallRunawayWatchdogPolicy.manualMaxDurationMs {
+                            Task { @MainActor [weak self] in
+                                _ = try? await self?.finish(
+                                    CallAudioHelperRequest(action: .finish, callID: callID),
+                                    abort: false
+                                )
+                            }
+                            break
+                        }
+                    }
                 }
             } catch { Log.audio.error("call_microphone_start_failed: \(error.localizedDescription, privacy: .public)") }
         }
@@ -688,8 +747,20 @@ private final class CallAudioHelperRuntime {
                 }
                 actual = CallSourceSelection(me: active?.actual.me == true, system: true)
                 active?.actual = actual
-                active?.systemTask = Task {
-                    for await frame in stream { _ = await spool.consume(frame) }
+                active?.systemTask = Task { [weak self] in
+                    for await frame in stream {
+                        _ = await spool.consume(frame)
+                        let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+                        if nowMs - startedAtMs >= CallRunawayWatchdogPolicy.manualMaxDurationMs {
+                            Task { @MainActor [weak self] in
+                                _ = try? await self?.finish(
+                                    CallAudioHelperRequest(action: .finish, callID: callID),
+                                    abort: false
+                                )
+                            }
+                            break
+                        }
+                    }
                 }
             } catch { Log.audio.error("call_system_audio_start_failed: \(error.localizedDescription, privacy: .public)") }
         }
@@ -715,7 +786,7 @@ private final class CallAudioHelperRuntime {
         return CallAudioHelperResponse(
             ok: true,
             errorCode: nil,
-            session: sessionDTO(session),
+            session: await sessionDTO(session),
             coverage: nil
         )
     }
@@ -911,8 +982,9 @@ private final class CallAudioHelperRuntime {
         }
     }
 
-    private func sessionDTO(_ session: ActiveSession) -> CallAudioHelperSessionDTO {
-        CallAudioHelperSessionDTO(
+    private func sessionDTO(_ session: ActiveSession) async -> CallAudioHelperSessionDTO {
+        let audibleMs = await session.spool.lastAudibleTimestampMs()
+        return CallAudioHelperSessionDTO(
             callID: session.callID,
             requestedMe: session.requested.me,
             requestedSystem: session.requested.system,
@@ -923,7 +995,8 @@ private final class CallAudioHelperRuntime {
             baselineMe: session.baselines.me,
             baselineSystem: session.baselines.system,
             acceptedMe: session.microphone?.latestAcceptedIngressSequence,
-            acceptedSystem: session.system?.latestAcceptedIngressSequence
+            acceptedSystem: session.system?.latestAcceptedIngressSequence,
+            lastAudibleAtMs: audibleMs
         )
     }
 

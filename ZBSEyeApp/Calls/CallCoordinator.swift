@@ -38,6 +38,8 @@ struct CallSourceSelection: Sendable, Equatable {
 enum CallStopReason: String, Sendable, Equatable {
     case user
     case automatic
+    case silenceTimeout = "silence_timeout"
+    case durationLimit = "duration_limit"
     case privacy
     case maintenance
     case lowDisk = "low_disk"
@@ -45,6 +47,8 @@ enum CallStopReason: String, Sendable, Equatable {
     var persistenceCode: String? {
         switch self {
         case .user, .automatic: nil
+        case .silenceTimeout: "silence_timeout"
+        case .durationLimit: "duration_limit"
         case .privacy: "privacy_pause"
         case .maintenance: "maintenance_stop"
         case .lowDisk: "low_disk_stop"
@@ -61,11 +65,65 @@ enum CallStopReason: String, Sendable, Equatable {
     private var priority: Int {
         switch self {
         case .lowDisk: 0
-        case .automatic: 1
+        case .automatic, .silenceTimeout, .durationLimit: 1
         case .maintenance: 2
         case .privacy: 3
         case .user: 4
         }
+    }
+}
+
+/// Bounds runaway calls so a stuck helper or forgotten conference tab can never record
+/// tens of gigabytes of dead air.
+enum CallRunawayWatchdogPolicy {
+    enum Trigger: String, Sendable, Equatable {
+        case silenceTimeout = "silence_timeout"
+        case durationLimit = "duration_limit"
+
+        var stopReason: CallStopReason {
+            switch self {
+            case .silenceTimeout: .silenceTimeout
+            case .durationLimit: .durationLimit
+            }
+        }
+    }
+
+    static let automaticSilenceTimeoutMs: Int64 = 15 * 60 * 1_000
+    static let automaticMaxDurationMs: Int64 = 4 * 60 * 60 * 1_000
+    static let manualMaxDurationMs: Int64 = 8 * 60 * 60 * 1_000
+    static let audibleRMSThreshold: Float = 0.004
+}
+
+struct CallRunawayWatchdogState: Sendable, Equatable {
+    let startedAtMs: Int64
+    let isAutomatic: Bool
+    var lastAudibleAtMs: Int64
+
+    init(startedAtMs: Int64, isAutomatic: Bool, lastAudibleAtMs: Int64? = nil) {
+        self.startedAtMs = startedAtMs
+        self.isAutomatic = isAutomatic
+        self.lastAudibleAtMs = max(startedAtMs, lastAudibleAtMs ?? startedAtMs)
+    }
+
+    mutating func recordFrame(rms: Float, observedAtMs: Int64) {
+        if rms >= CallRunawayWatchdogPolicy.audibleRMSThreshold {
+            lastAudibleAtMs = max(lastAudibleAtMs, observedAtMs)
+        }
+    }
+
+    func evaluate(nowMs: Int64) -> CallRunawayWatchdogPolicy.Trigger? {
+        let elapsed = nowMs - startedAtMs
+        let maxDuration = isAutomatic
+            ? CallRunawayWatchdogPolicy.automaticMaxDurationMs
+            : CallRunawayWatchdogPolicy.manualMaxDurationMs
+        if elapsed >= maxDuration {
+            return .durationLimit
+        }
+        if isAutomatic,
+           (nowMs - lastAudibleAtMs) >= CallRunawayWatchdogPolicy.automaticSilenceTimeoutMs {
+            return .silenceTimeout
+        }
+        return nil
     }
 }
 
@@ -215,6 +273,25 @@ struct CallAudioSessionControl: Sendable {
     let freezeCoverage: @Sendable (AudioIngressTargets) async throws -> CallSpoolCoverage
     let finishAndStop: @Sendable () async throws -> CallSpoolCoverage
     let abort: @Sendable () async -> Void
+    let lastAudibleAtMs: @Sendable () async -> Int64?
+
+    init(
+        baselines: AudioIngressTargets,
+        actual: CallSourceSelection,
+        acceptedTargets: @escaping @Sendable () async -> AudioIngressTargets,
+        freezeCoverage: @escaping @Sendable (AudioIngressTargets) async throws -> CallSpoolCoverage,
+        finishAndStop: @escaping @Sendable () async throws -> CallSpoolCoverage,
+        abort: @escaping @Sendable () async -> Void,
+        lastAudibleAtMs: @escaping @Sendable () async -> Int64? = { nil }
+    ) {
+        self.baselines = baselines
+        self.actual = actual
+        self.acceptedTargets = acceptedTargets
+        self.freezeCoverage = freezeCoverage
+        self.finishAndStop = finishAndStop
+        self.abort = abort
+        self.lastAudibleAtMs = lastAudibleAtMs
+    }
 }
 
 struct CallVideoControl: Sendable {
@@ -329,6 +406,20 @@ actor CallCoordinator {
             video: videoState
         )
         return current
+    }
+
+    func activeRunawayWatchdogEvaluation(
+        isAutomatic: Bool,
+        nowMs: Int64
+    ) async -> CallRunawayWatchdogPolicy.Trigger? {
+        guard let active, current.phase == .recording else { return nil }
+        let audibleMs = await active.audioSession.lastAudibleAtMs()
+        let state = CallRunawayWatchdogState(
+            startedAtMs: active.startedAtMs,
+            isAutomatic: isAutomatic,
+            lastAudibleAtMs: audibleMs
+        )
+        return state.evaluate(nowMs: nowMs)
     }
 
     func videoStateChangedExternally(_ state: CallVideoState) {
@@ -956,6 +1047,7 @@ actor CallAudioSpoolSession {
     private let system: CallSpoolLeg?
     private let baselines: AudioIngressTargets
     private let startedAtMs: Int64
+    private var lastAudibleAtMs: Int64
     private var owned: CallSourceSelection
     private var accepting = true
     private var boundaryRejected = AudioIngressTargets(me: nil, system: nil)
@@ -973,6 +1065,7 @@ actor CallAudioSpoolSession {
         owned = requested
         self.baselines = baselines
         self.startedAtMs = startedAtMs
+        self.lastAudibleAtMs = startedAtMs
         me = requested.me ? try CallSpoolLeg(
             root: root,
             callID: callID,
@@ -995,12 +1088,17 @@ actor CallAudioSpoolSession {
 
     func setOwnedSources(_ selection: CallSourceSelection) { owned = selection }
     func closeAdmission() { accepting = false }
+    func lastAudibleTimestampMs() -> Int64 { lastAudibleAtMs }
 
     func consume(_ frame: AudioFrame) async -> Bool {
         guard accepting else { return false }
         let capturedAtMs = Int64(
             (frame.timing.capturedAt.timeIntervalSince1970 * 1_000).rounded()
         )
+        if frame.rms >= CallRunawayWatchdogPolicy.audibleRMSThreshold,
+           capturedAtMs >= startedAtMs {
+            lastAudibleAtMs = max(lastAudibleAtMs, capturedAtMs)
+        }
         switch frame.timing.source {
         case .me:
             guard owned.me, let me else { return false }
