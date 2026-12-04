@@ -100,9 +100,10 @@ CLI modes (single binary): `--mcp-read-only` (new least-privilege MCP setup), le
    do not hide the app from screen history. Krisp is relay-only: it may participate but cannot start, name, or keep
    a Call alive. The exact `codex_chronicle` helper is ignored before owner folding. Timeline audio and
    `Pause Timeline` do not disarm automatic Calls; the Calls mode `Don't record` and privacy pause do. A detected end waits 30 seconds, offering `End & save`
-   or destructive `This wasn’t a call`; there is no post-end Undo. While any Call owns physical audio, Call audio
-   has absolute capture priority: Timeline closes visual admission and stops its screen stream/HEIC/OCR work until
-   both Call audio legs have physically stopped. Missing images are acceptable; dropped Call audio is not.
+   or destructive `This wasn’t a call`; there is no post-end Undo. Audio-only Calls capture both legs through CoreAudio
+   (`AudioQueue` + `AudioHardwareCreateProcessTap`), not ScreenCaptureKit, so Timeline screen capture stays alive at a
+   gentle fallback cadence while heavy background embedding suspends during the Call. Only a mode that explicitly requires
+   screen exclusivity pauses Timeline capture (`pausesScreen: true`).
 9. **Call mode is explicit and audio always wins.** `off`, `audio`, and `audio_video` are separate from Timeline
    audio settings. Call video is a fixed-display, hardware-only, latest-wins stream capped at 1080p/15 fps; it
    starts only after audio, may drop frames, and records an explicit gap while native screenshots own frame

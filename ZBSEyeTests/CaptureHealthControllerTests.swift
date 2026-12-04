@@ -103,7 +103,7 @@ final class CaptureHealthControllerTests: XCTestCase {
         XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .recovering)
 
         let callController = CaptureHealthController(nowMs: 0)
-        callController.setCallAudioPriority(true, nowMs: 1)
+        callController.setCallAudioPriority(true, pausesScreen: true, nowMs: 1)
         callController.setNativeScreenshotPriority(true, nowMs: 2)
         XCTAssertFalse(callController.snapshot.intent.screenEnabled)
         XCTAssertEqual(callController.snapshot.legs[.screen]?.state, .paused)
@@ -112,6 +112,19 @@ final class CaptureHealthControllerTests: XCTestCase {
         XCTAssertFalse(callController.snapshot.intent.screenEnabled)
         callController.setCallAudioPriority(false, nowMs: 4)
         XCTAssertTrue(callController.snapshot.intent.screenEnabled)
+
+        // Audio-only Calls use CoreAudio, so Timeline screen capture stays active and still
+        // yields cleanly for native screenshots.
+        let audioOnlyCallController = CaptureHealthController(nowMs: 0)
+        audioOnlyCallController.setCallAudioPriority(true, nowMs: 1)
+        XCTAssertTrue(audioOnlyCallController.snapshot.intent.screenEnabled)
+        XCTAssertTrue(audioOnlyCallController.snapshot.intent.systemAudioEnabled)
+        audioOnlyCallController.setNativeScreenshotPriority(true, nowMs: 2)
+        XCTAssertEqual(audioOnlyCallController.snapshot.legs[.screen]?.state, .suspended)
+        XCTAssertEqual(audioOnlyCallController.snapshot.legs[.screen]?.reason, .nativeScreenshot)
+        audioOnlyCallController.setNativeScreenshotPriority(false, nowMs: 3)
+        audioOnlyCallController.setCallAudioPriority(false, nowMs: 4)
+        XCTAssertTrue(audioOnlyCallController.snapshot.intent.screenEnabled)
     }
 
     func testOrdinaryScreenCyclesCannotBypassDurableRecoveryOrItsRetryDelay() {
@@ -135,7 +148,7 @@ final class CaptureHealthControllerTests: XCTestCase {
         XCTAssertFalse(controller.permitsScreenCycle(), "Explicit repair must still drain before admission")
         XCTAssertTrue(controller.markScreenRecoveryReady(try! XCTUnwrap(effects.lastAttempt)))
         XCTAssertTrue(controller.permitsScreenCycle())
-        controller.setCallAudioPriority(true, nowMs: 5)
+        controller.setCallAudioPriority(true, pausesScreen: true, nowMs: 5)
         XCTAssertFalse(controller.permitsScreenCycle())
     }
 
@@ -145,7 +158,7 @@ final class CaptureHealthControllerTests: XCTestCase {
             intent: CaptureIntent(screenEnabled: true, systemAudioEnabled: false)
         )
 
-        controller.setCallAudioPriority(true, nowMs: 2)
+        controller.setCallAudioPriority(true, pausesScreen: true, nowMs: 2)
         XCTAssertFalse(controller.snapshot.intent.screenEnabled)
         XCTAssertTrue(controller.snapshot.intent.systemAudioEnabled)
         XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .paused)

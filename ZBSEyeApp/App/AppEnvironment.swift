@@ -1547,11 +1547,13 @@ final class AppEnvironment {
                 audio: callAudio,
                 video: callVideo,
                 backgroundWork: CallBackgroundWorkControl(
-                    suspendForAudio: { [callVideoPostprocessGate] in
+                    suspendForAudio: { [callVideoPostprocessGate, backfill] in
                         callVideoPostprocessGate.suspend()
+                        Task { await backfill.suspendAndDrain() }
                     },
-                    resumeAfterAudio: { [callVideoPostprocessGate] in
+                    resumeAfterAudio: { [callVideoPostprocessGate, backfill] in
                         callVideoPostprocessGate.resume()
+                        Task { await backfill.resume() }
                     }
                 ),
                 afterSourceTransition: { [weak callAutomationDispatcher] in

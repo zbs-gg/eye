@@ -171,7 +171,7 @@ struct RecordingPrivacySettingsView: View {
     private var callRecordingModeSummary: String {
         switch env.audioSettings.callRecordingMode {
         case .off: String(localized: "Automatic Calls are off. Manual Start asks what to record once.")
-        case .audio: String(localized: "Calls keep separate microphone and system-audio tracks. Timeline screen capture pauses.")
+        case .audio: String(localized: "Calls keep separate microphone and system-audio tracks while Timeline screen capture continues.")
         case .audioVideo: String(localized: "Calls also record the starting display at up to 1080p and 15 fps. Audio always has priority.")
         }
     }

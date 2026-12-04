@@ -20,6 +20,7 @@ final class CaptureHealthController {
     /// that preference: screen off, system audio on.
     private var requestedIntent: CaptureIntent
     private var callAudioPriority = false
+    private var callPausesScreen = false
     private var nativeScreenshotStartedAtMs: Int64?
     private var activeScreenStreamGeneration: Int64?
     private var screenRecoveryAdmission: CaptureRecoveryAttempt?
@@ -199,10 +200,18 @@ final class CaptureHealthController {
     }
 
     /// Calls keep system-audio health fully live: failures still open durable
-    /// gaps and recovery still runs. Only the replaceable screen leg is paused.
-    func setCallAudioPriority(_ active: Bool, nowMs: Int64) {
-        guard callAudioPriority != active else { return }
+    /// gaps and recovery still runs. Audio-only Calls use CoreAudio rather than
+    /// ScreenCaptureKit, so Timeline screen capture continues unless a video
+    /// mode explicitly requests screen exclusivity (`pausesScreen: true`).
+    func setCallAudioPriority(
+        _ active: Bool,
+        pausesScreen: Bool = false,
+        nowMs: Int64
+    ) {
+        let nextPausesScreen = active && pausesScreen
+        guard callAudioPriority != active || callPausesScreen != nextPausesScreen else { return }
         callAudioPriority = active
+        callPausesScreen = nextPausesScreen
         let effective = effectiveIntent
         guard snapshot.intent != effective else { return }
         apply(reducer.reduce(.intentChanged(effective), at: nowMs))
@@ -210,7 +219,10 @@ final class CaptureHealthController {
 
     private var effectiveIntent: CaptureIntent {
         guard callAudioPriority else { return requestedIntent }
-        return CaptureIntent(screenEnabled: false, systemAudioEnabled: true)
+        return CaptureIntent(
+            screenEnabled: callPausesScreen ? false : requestedIntent.screenEnabled,
+            systemAudioEnabled: true
+        )
     }
 
     func setPermission(_ permission: CapturePermissionState, for leg: CaptureLeg, nowMs: Int64) {

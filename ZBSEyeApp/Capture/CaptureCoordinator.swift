@@ -347,20 +347,33 @@ final class CaptureCoordinator {
         )
     }
 
-    /// A Call owns the machine's capture budget. Close Timeline admission
-    /// synchronously before audio startup returns to its caller, then drain the
-    /// screen stream and any HEIC/OCR work in the background. Call audio never
-    /// waits for that visual drain.
-    func enterCallAudioPriority() {
-        healthController.setCallAudioPriority(true, nowMs: Self.epochMs())
-        suspend(for: .callAudioPriority)
+    /// Audio-only Calls use CoreAudio (`AudioQueue` + `AudioHardwareCreateProcessTap`),
+    /// not ScreenCaptureKit. Keep Timeline screen capture alive at a gentle fallback
+    /// cadence while Calls own system audio; only suspend screen capture when a mode
+    /// explicitly requests exclusive screen capture (`pausesScreen: true`).
+    private var callAudioActive = false
+    private var lastCallActiveFallbackAt: Date = .distantPast
+
+    func enterCallAudioPriority(pausesScreen: Bool = false) {
+        callAudioActive = true
+        healthController.setCallAudioPriority(
+            true,
+            pausesScreen: pausesScreen,
+            nowMs: Self.epochMs()
+        )
+        if pausesScreen {
+            suspend(for: .callAudioPriority)
+        }
     }
 
-    /// Reopen Timeline only after Call audio has physically stopped. Other
+    /// Release Call audio priority once physical Call audio has stopped. Other
     /// independent suspension reasons (lock, sleep, privacy) remain closed.
     func exitCallAudioPriority() async {
-        healthController.setCallAudioPriority(false, nowMs: Self.epochMs())
-        await resumeIfSessionUnlocked(clearing: .callAudioPriority)
+        callAudioActive = false
+        healthController.setCallAudioPriority(false, pausesScreen: false, nowMs: Self.epochMs())
+        if sessionGate.reasons.contains(.callAudioPriority) {
+            await resumeIfSessionUnlocked(clearing: .callAudioPriority)
+        }
     }
 
     /// Executes one controller-admitted Eye-owned recovery attempt. It resets
@@ -476,6 +489,13 @@ final class CaptureCoordinator {
                 trigger(.idleFallback)
             }
             return
+        }
+        if callAudioActive {
+            let now = Date()
+            if now.timeIntervalSince(lastCallActiveFallbackAt) < 5 {
+                return
+            }
+            lastCallActiveFallbackAt = now
         }
         trigger(.activeFallback)
     }
