@@ -44,8 +44,8 @@ struct AISetupView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Add AI").font(.title2.bold())
-                Text("Optional. Eye keeps recording, Timeline, and local search without it.")
+                Text("Models").font(.title2.bold())
+                Text("Choose a subscription model or an API provider. Ask stays searchable without one.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -129,14 +129,10 @@ private struct AISetupProviderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 providerHeader
-                if provider == .zbsEyeLocal {
-                    builtInControls(models: models, recommendedModel: recommendedModel)
-                } else {
-                    if provider.allowsEndpointOverride { endpointField }
-                    if provider.usesAPIKey { credentialControls }
-                    connectionControls
-                    modelControls(models: models, recommendedModel: recommendedModel)
-                }
+                if provider.allowsEndpointOverride { endpointField }
+                if provider.usesAPIKey { credentialControls }
+                connectionControls
+                modelControls(models: models, recommendedModel: recommendedModel)
                 if let actionMessage {
                     Text(actionMessage)
                         .font(.caption)
@@ -181,38 +177,6 @@ private struct AISetupProviderView: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(provider.displayName).font(.headline)
             Text(providerSummary).font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func builtInControls(models: [String], recommendedModel: String?) -> some View {
-        if env.builtInModels.isBusy {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text("Downloading or preparing the local model…")
-                    .foregroundStyle(.secondary)
-                Button("Pause") { Task { await env.builtInModels.pause() } }
-                Button("Cancel", role: .destructive) {
-                    Task { await env.builtInModels.cancel() }
-                }
-            }
-        } else if models.isEmpty {
-            Button {
-                env.builtInModels.install()
-            } label: {
-                Label("Download & enable", systemImage: "arrow.down.circle.fill")
-            }
-            .buttonStyle(.borderedProminent)
-            Text("One explicit download. The durable model job continues if this sheet closes.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } else {
-            ForEach(models, id: \.self) { model in
-                modelButton(model, recommendedModel: recommendedModel)
-            }
-        }
-        if let error = env.builtInModels.operationError {
-            Text(error).font(.caption).foregroundStyle(.red)
         }
     }
 
@@ -393,9 +357,9 @@ private struct AISetupProviderView: View {
 
     private var providerSummary: String {
         switch provider {
-        case .zbsEyeLocal: return String(localized: "Private one-click model managed by Eye on this Mac.")
-        case .ollama, .lmstudio, .custom: return String(localized: "Uses a server you run on numeric loopback.")
         case .codex, .claudeCode: return String(localized: "Uses your existing signed-in coding-assistant account.")
+        case .zbsEyeLocal, .ollama, .lmstudio, .custom:
+            return String(localized: "This local generative provider is no longer available in Eye.")
         case .customAPI: return String(localized: "OpenAI-compatible HTTPS API with its own Keychain credential.")
         default: return String(localized: "Connect this provider, then choose one of its models.")
         }

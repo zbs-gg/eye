@@ -38,6 +38,27 @@ struct DiarizationHelperResult: Codable, Equatable, Sendable {
     let packageVersion: String
     let modelRevision: String
     let segments: [DiarizationHelperResultSegment]
+    let clusterEmbeddings: [String: [Float]]?
+
+    init(
+        formatVersion: Int,
+        jobID: String,
+        callID: Int64,
+        callGeneration: Int,
+        packageVersion: String,
+        modelRevision: String,
+        segments: [DiarizationHelperResultSegment],
+        clusterEmbeddings: [String: [Float]]? = nil
+    ) {
+        self.formatVersion = formatVersion
+        self.jobID = jobID
+        self.callID = callID
+        self.callGeneration = callGeneration
+        self.packageVersion = packageVersion
+        self.modelRevision = modelRevision
+        self.segments = segments
+        self.clusterEmbeddings = clusterEmbeddings
+    }
 }
 
 enum DiarizationHelperCommandError: Error, Equatable, Sendable {
@@ -278,6 +299,7 @@ struct DiarizationHelperCommand {
         ModelHub.offlineMode = true
         let models = try await OfflineDiarizerModels.load(from: modelsURL)
         var output: [DiarizationHelperResultSegment] = []
+        var clusterEmbeddings: [String: [Float]] = [:]
 
         for source in [CallAudioSource.me, .system] {
             let ranges = manifest.audioRanges.filter { $0.source == source }
@@ -292,6 +314,13 @@ struct DiarizationHelperCommand {
                 audioSource: samples,
                 audioLoadingSeconds: 0
             )
+            if let speakerDatabase = result.speakerDatabase {
+                for (speakerId, vector) in speakerDatabase
+                where (SpeakerEmbeddingCodec.minimumDimension...SpeakerEmbeddingCodec.maximumDimension).contains(vector.count)
+                    && vector.allSatisfy(\.isFinite) {
+                    clusterEmbeddings["\(source.rawValue):\(speakerId)"] = vector
+                }
+            }
             for segment in result.segments {
                 let start = Double(segment.startTimeSeconds)
                 let end = Double(segment.endTimeSeconds)
@@ -322,7 +351,8 @@ struct DiarizationHelperCommand {
             segments: output.sorted {
                 ($0.startSeconds, $0.source.rawValue, $0.clusterKey)
                     < ($1.startSeconds, $1.source.rawValue, $1.clusterKey)
-            }
+            },
+            clusterEmbeddings: clusterEmbeddings.isEmpty ? nil : clusterEmbeddings
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

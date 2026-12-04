@@ -1,5 +1,11 @@
 # ZBS Eye Local AI
 
+> **Current product status (2026-08-28): retired from the app.** Eye no longer starts the built-in
+> generative runtime, probes LM Studio/Ollama/localhost servers, restores a local generative selection,
+> or shows local LLMs in model setup. Existing model files are not deleted automatically. Capture, OCR,
+> transcription, multilingual-e5 retrieval, the database, and ranked Ask sources remain fully local.
+> The remainder of this document preserves the historical artifact and qualification record.
+
 ZBS Eye's built-in generative provider runs inside the macOS app with MLX. Model files are downloaded only after an explicit user action, stored under the resolved ZBS Eye data root, verified before first load, and never embedded in the application bundle. Runtime loading is local-directory-only; it does not ask Hugging Face or MLX to resolve or download a model.
 
 ## Pinned runtime and artifact
@@ -102,11 +108,9 @@ and partial assets, not recordings, search data, provider preferences, or genera
 
 ## Provider choice and consent
 
-`ZBS Eye Local` is one provider, not a model marketplace. The screen also supports Codex, OpenRouter,
-Anthropic, Moonshot AI/Kimi, Z.AI/GLM, Xiaomi/MiMo, OpenAI, Claude Code, Ollama, LM Studio, and an advanced
-localhost connection. Each provider owns its authentication, catalog, selected model, and optional
-recommendation. Catalog discovery cannot activate a model; activation changes one global `Provider · Model`
-pair through an explicit, revision-checked intent.
+The current screen offers Codex and Claude Code subscriptions first, with API providers as an advanced path.
+Local generative providers are retained only as legacy decoding identities so old settings can be retired
+safely. They are absent from setup and have no production runtime registration.
 
 Local providers do not need egress consent. Cloud, broker, and signed-in CLI providers show the actual
 recipient and requested consumer scopes before activation. Cancelling leaves the previous pair intact.
@@ -130,10 +134,9 @@ model. Resume from AI Models after space is available.
 the partial range did not match the manifest. Restarting from zero is the safe behavior. Repeated checksum or
 length failures are release-blocking: preserve diagnostics and do not bypass verification.
 
-**The model is installed but Ask is unavailable.** Check that the global active pair is `ZBS Eye Local ·
-Qwen3.5 4B`, the configured storage volume is mounted, and AI Models reports the runtime as ready. A provider
-selected after the download intentionally wins; discovery and completed provisioning do not override a later
-choice or an explicit off state.
+**Ask returns local matches instead of a generated answer.** Ask itself remains available without a model.
+Its header shows `Not connected` or the current provider/model. Choose a signed-in Codex or Claude Code model
+there for generated synthesis; no settings detour or localhost server is required.
 
 **Generation was cancelled or timed out.** Interactive Ask may preempt background generation. Memory pressure,
 relocation, provider revocation, or a changed selection can also cancel work. The recorder continues. A runtime

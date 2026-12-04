@@ -23,6 +23,8 @@ packages:
   MCP:
     url: https://github.com/modelcontextprotocol/swift-sdk
     exactVersion: "0.12.1"
+  ZBSEyeAudio:
+    path: Packages/ZBSEyeAudio
   ZBSEyeVec:
     path: Packages/ZBSEyeVec
   ZBSEyeWhisper:
@@ -103,6 +105,8 @@ targets:
         product: FlyingFox
       - package: MCP
         product: MCP
+      - package: ZBSEyeAudio
+        product: CEyeAudio
       - package: ZBSEyeVec
         product: CSqliteVec
       - package: ZBSEyeWhisper
@@ -262,6 +266,10 @@ targets:
       - path: ZBSEyeApp/Calls/CallMediaMutationJournal.swift
       - path: ZBSEyeApp/Calls/CallEvidenceDeletionService.swift
       - path: ZBSEyeApp/Audio/AudioIngressPublisher.swift
+      - path: ZBSEyeApp/Audio/AudioInputDevice.swift
+      - path: ZBSEyeApp/Audio/AudioCaptureEngine.swift
+      - path: ZBSEyeApp/Audio/RealtimeAudioIngress.swift
+      - path: ZBSEyeApp/Audio/AudioResourceTeardown.swift
       - path: ZBSEyeApp/Calls/CallSpoolPolicy.swift
       - path: ZBSEyeApp/Calls/CallSpool.swift
       - path: ZBSEyeApp/Calls/CallAudioWindowAssembler.swift
@@ -301,9 +309,14 @@ targets:
       - path: ZBSEyeApp/Server/ZBSEyeAPIDTO.swift
       - path: ZBSEyeApp/Search/AskService.swift
       - path: ZBSEyeApp/State/AskStore.swift
+      - path: ZBSEyeApp/State/TimelineSearchSession.swift
+      - path: ZBSEyeApp/Views/Calls/CallVideoPlayerView.swift
       - path: ZBSEyeApp/State/AutomaticCallCaptureState.swift
       - path: ZBSEyeApp/State/CallRecordingStore.swift
       - path: ZBSEyeApp/State/CallsStore.swift
+      - path: ZBSEyeApp/Calls/CallConversation.swift
+      - path: ZBSEyeApp/Calls/CallConversationAudio.swift
+      - path: ZBSEyeApp/Calls/CallConversationExport.swift
       - path: ZBSEyeApp/State/CallPlaybackStore.swift
       - path: ZBSEyeApp/State/CallWaveformStore.swift
       - path: ZBSEyeApp/State/WorkspaceStore.swift
@@ -336,6 +349,8 @@ targets:
         product: Tokenizers
       - package: GRDB
         product: GRDB
+      - package: ZBSEyeAudio
+        product: CEyeAudio
       - package: ZBSEyeVec
         product: CSqliteVec
       - package: ZBSEyeWhisper

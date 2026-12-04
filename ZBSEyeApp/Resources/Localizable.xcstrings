@@ -1,6 +1,172 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Wait for transcription to finish before editing participants." : {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait for transcription to finish before editing participants."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дождитесь окончания распознавания, прежде чем менять участников."
+          }
+        }
+      }
+    },
+    "App exclusions": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App exclusions"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исключения приложений"
+          }
+        }
+      }
+    },
+    "App exclusions…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App exclusions…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Исключения приложений…"
+          }
+        }
+      }
+    },
+    "Choose which apps can start Calls or appear in screen history.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose which apps can start Calls or appear in screen history."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите, какие приложения могут запускать запись звонков и попадать в историю экрана."
+          }
+        }
+      }
+    },
+    "Last Call: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last Call: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прошлый звонок: %@"
+          }
+        }
+      }
+    },
+    "No Call active · waiting for microphone use": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Call active · waiting for microphone use"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок не идёт · ожидание микрофона"
+          }
+        }
+      }
+    },
+    "Last saved: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last saved: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последнее сохранение: %@"
+          }
+        }
+      }
+    },
+    "Screen capture unverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen capture unverified"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись экрана не подтверждена"
+          }
+        }
+      }
+    },
+    "Starting screen capture…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting screen capture…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запускаю запись экрана…"
+          }
+        }
+      }
+    },
+    "Screen recording": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Screen recording"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Экран записывается"
+          }
+        }
+      }
+    },
     " ": {
       "localizations": {
         "ru": {
@@ -1975,7 +2141,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удалить безвозвратно"
+            "value": "Удалить навсегда"
           }
         }
       }
@@ -3031,25 +3197,74 @@
       }
     },
     "Stop Timeline capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Остановить запись Таймлайна" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остановить запись Таймлайна"
+          }
+        }
+      }
     },
     "Pause Timeline capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приостановить запись Таймлайна" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановить запись Таймлайна"
+          }
+        }
+      }
     },
     "Start Timeline capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Начать запись Таймлайна" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начать запись Таймлайна"
+          }
+        }
+      }
     },
     "Stop Timeline": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Остановить Таймлайн" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остановить Таймлайн"
+          }
+        }
+      }
     },
     "Pause Timeline": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приостановить Таймлайн" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановить Таймлайн"
+          }
+        }
+      }
     },
     "Record Timeline": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записывать Таймлайн" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Записывать Таймлайн"
+          }
+        }
+      }
     },
     "Automatic Calls stay armed until Audio is Off or privacy pause is active.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Автозапись звонков остаётся включённой, пока не выбран режим «Аудио выключено» или пауза приватности." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автозапись звонков остаётся включённой, пока не выбран режим «Аудио выключено» или пауза приватности."
+          }
+        }
+      }
     },
     "MCP": {
       "localizations": {
@@ -9631,745 +9846,3534 @@
       }
     },
     "%@ · local recording": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "%@ · локальная запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · локальная запись"
+          }
+        }
+      }
     },
     "%@, %lld bookmarks": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "%@, закладок: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, закладок: %lld"
+          }
+        }
+      }
     },
     "Audio is safe; the final local pass is running.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Аудио сохранено; идёт финальная локальная расшифровка." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудио сохранено; идёт финальная локальная расшифровка."
+          }
+        }
+      }
     },
     "Audio sources": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Источники звука" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Источники звука"
+          }
+        }
+      }
     },
     "Bookmark %lld": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Закладка %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закладка %lld"
+          }
+        }
+      }
     },
     "Bookmark text is available with explicit gaps; the final pass is running.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Текст закладки доступен, разрывы отмечены; идёт финальная расшифровка." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст закладки доступен, разрывы отмечены; идёт финальная расшифровка."
+          }
+        }
+      }
     },
     "Bookmark text is available; the final pass is running.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Текст закладки доступен; идёт финальная расшифровка." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текст закладки доступен; идёт финальная расшифровка."
+          }
+        }
+      }
     },
     "Bookmarks": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Закладки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закладки"
+          }
+        }
+      }
     },
     "Call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок"
+          }
+        }
+      }
     },
     "Call from %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок с %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок с %@"
+          }
+        }
+      }
     },
     "Call unavailable": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок недоступен" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок недоступен"
+          }
+        }
+      }
     },
     "Call · %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок · %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок · %@"
+          }
+        }
+      }
     },
     "Call · %@ · %lld bookmarks": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок · %@ · закладок: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок · %@ · закладок: %lld"
+          }
+        }
+      }
     },
     "Calls and bookmark markers": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонки и метки закладок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки и метки закладок"
+          }
+        }
+      }
     },
     "FINAL": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "ФИНАЛЬНАЯ" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ФИНАЛЬНАЯ"
+          }
+        }
+      }
     },
     "Final transcript ready": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Финальная расшифровка готова" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Финальная расшифровка готова"
+          }
+        }
+      }
     },
     "Final transcript · gaps noted": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Финальная расшифровка · разрывы отмечены" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Финальная расшифровка · разрывы отмечены"
+          }
+        }
+      }
     },
     "Finishing call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Завершение звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершение звонка"
+          }
+        }
+      }
     },
     "Forever · no limit": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Навсегда · без лимита" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Навсегда · без лимита"
+          }
+        }
+      }
     },
     "History has no age cutoff and uses up to 5 GB by default; Settings can keep media forever with no limit. Recording other people in calls is your responsibility: macOS shows them no indicator.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "У истории нет ограничения по возрасту, а свежая установка использует до 5 ГБ. В настройках можно хранить медиа навсегда без лимита. Запись других людей во время звонков — ваша ответственность: macOS не показывает им индикатор." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У истории нет ограничения по возрасту, а свежая установка использует до 5 ГБ. В настройках можно хранить медиа навсегда без лимита. Запись других людей во время звонков — ваша ответственность: macOS не показывает им индикатор."
+          }
+        }
+      }
     },
     "Included in final": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Включено в финальную" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включено в финальную"
+          }
+        }
+      }
     },
     "Install Whisper": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Установить Whisper" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить Whisper"
+          }
+        }
+      }
     },
     "Install the optional local speech model to transcribe it.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Установите необязательную локальную модель речи, чтобы получить расшифровку." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установите необязательную локальную модель речи, чтобы получить расшифровку."
+          }
+        }
+      }
     },
     "Load more": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Показать ещё" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать ещё"
+          }
+        }
+      }
     },
     "Loading call…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загрузка звонка…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка звонка…"
+          }
+        }
+      }
     },
     "Loading…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загрузка…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка…"
+          }
+        }
+      }
     },
     "Mic": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микр." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Микр."
+          }
+        }
+      }
     },
     "Mic and system audio stay on until End Call.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микрофон и системный звук записываются до нажатия «Завершить звонок»." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Микрофон и системный звук записываются до нажатия «Завершить звонок»."
+          }
+        }
+      }
     },
     "Missing source ranges are marked instead of being guessed.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Отсутствующие участки источников отмечены явно, без догадок." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отсутствующие участки источников отмечены явно, без догадок."
+          }
+        }
+      }
     },
     "No transcript text yet. The recording and bookmarks are already safe.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Текста пока нет. Запись и закладки уже сохранены." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текста пока нет. Запись и закладки уже сохранены."
+          }
+        }
+      }
     },
     "Not recorded": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не записывался" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не записывался"
+          }
+        }
+      }
     },
     "Old data is deleted automatically when the limit is exceeded (every 30 minutes). The limit covers moments, audio, and calls; the search index grows separately and is cleaned along with history. Fresh installs use 5 GB; \"Forever · no limit\" keeps media until you delete it.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Старые данные удаляются автоматически при превышении лимита (каждые 30 минут). Лимит покрывает моменты, звук и звонки; поисковый индекс растёт отдельно и очищается вместе с историей. Свежая установка использует 5 ГБ; «Навсегда · без лимита» хранит медиа, пока вы сами его не удалите." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Старые данные удаляются автоматически при превышении лимита (каждые 30 минут). Лимит покрывает моменты, звук и звонки; поисковый индекс растёт отдельно и очищается вместе с историей. Свежая установка использует 5 ГБ; «Навсегда · без лимита» хранит медиа, пока вы сами его не удалите."
+          }
+        }
+      }
     },
     "PROVISIONAL": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "ПРЕДВАРИТЕЛЬНАЯ" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПРЕДВАРИТЕЛЬНАЯ"
+          }
+        }
+      }
     },
     "Provisional transcript": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Предварительная расшифровка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предварительная расшифровка"
+          }
+        }
+      }
     },
     "Queued": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "В очереди" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В очереди"
+          }
+        }
+      }
     },
     "Ready": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готово" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово"
+          }
+        }
+      }
     },
     "Ready · gap": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готово · есть разрыв" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово · есть разрыв"
+          }
+        }
+      }
     },
     "Recorded": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записано" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Записано"
+          }
+        }
+      }
     },
     "Recorded with gaps": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записано с разрывами" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Записано с разрывами"
+          }
+        }
+      }
     },
     "Recording call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Идёт запись звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идёт запись звонка"
+          }
+        }
+      }
     },
     "Recording saved · Whisper needed": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись сохранена · нужен Whisper" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись сохранена · нужен Whisper"
+          }
+        }
+      }
     },
     "Recording saved · transcribing": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись сохранена · идёт расшифровка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись сохранена · идёт расшифровка"
+          }
+        }
+      }
     },
     "Retry needed": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нужен повтор" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нужен повтор"
+          }
+        }
+      }
     },
     "Retry transcription": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Повторить расшифровку" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить расшифровку"
+          }
+        }
+      }
     },
     "Showing the first %lld bookmarks.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Показаны первые %lld закладок." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показаны первые %lld закладок."
+          }
+        }
+      }
     },
     "Showing the first %lld transcript gaps.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Показаны первые %lld разрывов расшифровки." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показаны первые %lld разрывов расшифровки."
+          }
+        }
+      }
     },
     "Source history is summarized after %lld changes.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "История источников свёрнута после %lld изменений." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "История источников свёрнута после %lld изменений."
+          }
+        }
+      }
     },
     "The provisional transcript is safe; the final pass failed.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Предварительная расшифровка сохранена; финальный проход завершился ошибкой." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предварительная расшифровка сохранена; финальный проход завершился ошибкой."
+          }
+        }
+      }
     },
     "The recording is safe. Retry transcription when ready.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись сохранена. Повторите расшифровку, когда будете готовы." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись сохранена. Повторите расшифровку, когда будете готовы."
+          }
+        }
+      }
     },
     "This call no longer exists.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Этого звонка больше нет." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этого звонка больше нет."
+          }
+        }
+      }
     },
     "Transcribing": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Расшифровка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расшифровка"
+          }
+        }
+      }
     },
     "Transcript": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Расшифровка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расшифровка"
+          }
+        }
+      }
     },
     "Transcription needs attention": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Расшифровка требует внимания" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расшифровка требует внимания"
+          }
+        }
+      }
     },
     "Whisper finished the complete local pass.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Whisper завершил полную локальную расшифровку." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whisper завершил полную локальную расшифровку."
+          }
+        }
+      }
     },
     "Whisper will finish locally in the background.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Whisper завершит расшифровку локально в фоне." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Whisper завершит расшифровку локально в фоне."
+          }
+        }
+      }
     },
     "calls · markers are bookmarks": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "звонки · метки — это закладки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "звонки · метки — это закладки"
+          }
+        }
+      }
     },
     "processing": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "обработка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "обработка"
+          }
+        }
+      }
     },
     "ready": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "готово" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готово"
+          }
+        }
+      }
     },
     "ready with gaps": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "готово с разрывами" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готово с разрывами"
+          }
+        }
+      }
     },
     "After a call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "После звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После звонка"
+          }
+        }
+      }
     },
     "After a call automation details": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Настройки автоматизации после звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройки автоматизации после звонка"
+          }
+        }
+      }
     },
     "Automation status unavailable": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Статус автоматизации недоступен" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Статус автоматизации недоступен"
+          }
+        }
+      }
     },
     "Change and discard pending events": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сменить и удалить ожидающие события" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сменить и удалить ожидающие события"
+          }
+        }
+      }
     },
     "Change local receiver?": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сменить локальный обработчик?" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сменить локальный обработчик?"
+          }
+        }
+      }
     },
     "Copy secret": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Скопировать секрет" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать секрет"
+          }
+        }
+      }
     },
     "Delivery blocked · %lld waiting": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Доставка заблокирована · ожидают: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Доставка заблокирована · ожидают: %lld"
+          }
+        }
+      }
     },
     "Enable after-call webhook": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Включить вебхук после звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включить вебхук после звонка"
+          }
+        }
+      }
     },
     "Enter a valid local receiver": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Укажите корректный локальный обработчик" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Укажите корректный локальный обработчик"
+          }
+        }
+      }
     },
     "Local after-call receiver URL": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "URL локального обработчика после звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL локального обработчика после звонка"
+          }
+        }
+      }
     },
     "Local receiver URL": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "URL локального обработчика" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL локального обработчика"
+          }
+        }
+      }
     },
     "Off": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выключено" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключено"
+          }
+        }
+      }
     },
     "On · %lld pending": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Включено · ожидают: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включено · ожидают: %lld"
+          }
+        }
+      }
     },
     "On · Ready": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Включено · Готово" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включено · Готово"
+          }
+        }
+      }
     },
     "Paused while storage is moving": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приостановлено на время переноса данных" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановлено на время переноса данных"
+          }
+        }
+      }
     },
     "Pending events belong to the old receiver and cannot be sent to the new one.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ожидающие события принадлежат старому обработчику и не могут быть отправлены новому." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидающие события принадлежат старому обработчику и не могут быть отправлены новому."
+          }
+        }
+      }
     },
     "Save receiver": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сохранить обработчик" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить обработчик"
+          }
+        }
+      }
     },
     "Saving receiver…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сохраняем обработчик…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняем обработчик…"
+          }
+        }
+      }
     },
     "Send a signed event to a service on this Mac when a call ends or its transcript is ready.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Отправлять подписанное событие сервису на этом Mac после звонка или готовности расшифровки." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправлять подписанное событие сервису на этом Mac после звонка или готовности расшифровки."
+          }
+        }
+      }
     },
     "Signing secret unavailable": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Секрет подписи недоступен" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Секрет подписи недоступен"
+          }
+        }
+      }
     },
     "Test": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проверить" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверить"
+          }
+        }
+      }
     },
     "Test delivered": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Тест доставлен" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест доставлен"
+          }
+        }
+      }
     },
     "Test failed · %1$@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Тест не прошёл · %1$@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест не прошёл · %1$@"
+          }
+        }
+      }
     },
     "Testing receiver…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проверяем обработчик…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверяем обработчик…"
+          }
+        }
+      }
     },
     "Use http://127.0.0.1 with an explicit port of 1024 or higher.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Используйте http://127.0.0.1 и явно укажите порт 1024 или выше." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используйте http://127.0.0.1 и явно укажите порт 1024 или выше."
+          }
+        }
+      }
     },
     "%@ is using the microphone.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "%@ использует микрофон." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ использует микрофон."
+          }
+        }
+      }
     },
     "%lld bookmarks": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Закладок: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закладок: %lld"
+          }
+        }
+      }
     },
     "An app": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приложение" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приложение"
+          }
+        }
+      }
     },
     "Assign to %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Назначить спикеру %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назначить спикеру %@"
+          }
+        }
+      }
     },
     "Audio and derived transcript/speaker evidence inside the selected range will be physically removed. This cannot be undone.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Аудио и производные данные расшифровки и спикеров в выбранном диапазоне будут физически удалены. Это нельзя отменить." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудио и производные данные расшифровки и спикеров в выбранном диапазоне будут физически удалены. Это нельзя отменить."
+          }
+        }
+      }
     },
     "Call couldn't be saved": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось сохранить звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить звонок"
+          }
+        }
+      }
     },
     "Call ended": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок завершён" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок завершён"
+          }
+        }
+      }
     },
     "Call recording started": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись звонка началась" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись звонка началась"
+          }
+        }
+      }
     },
     "Call saved to Calls": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок сохранён в «Звонки»" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок сохранён в «Звонки»"
+          }
+        }
+      }
     },
     "Call service is still starting. Try again in a moment.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сервис звонков ещё запускается. Повторите через мгновение." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервис звонков ещё запускается. Повторите через мгновение."
+          }
+        }
+      }
     },
     "Calls": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки"
+          }
+        }
+      }
     },
     "Calls and transcripts are safe. The model can be retried.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонки и расшифровки сохранены. Установку модели можно повторить." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки и расшифровки сохранены. Установку модели можно повторить."
+          }
+        }
+      }
     },
     "Calls are still initializing.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонки ещё инициализируются." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки ещё инициализируются."
+          }
+        }
+      }
     },
     "Calls unavailable": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонки недоступны" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки недоступны"
+          }
+        }
+      }
     },
     "Choose the exact unwanted range. Recording outside it stays intact.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выберите точный ненужный диапазон. Остальная запись останется без изменений." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите точный ненужный диапазон. Остальная запись останется без изменений."
+          }
+        }
+      }
     },
     "Click a name to correct the whole speaker. Use an interval menu to move only that piece.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нажмите имя, чтобы исправить спикера целиком. Через меню интервала можно перенести только выбранный фрагмент." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите имя, чтобы исправить спикера целиком. Через меню интервала можно перенести только выбранный фрагмент."
+          }
+        }
+      }
     },
     "Create & assign": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Создать и назначить" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать и назначить"
+          }
+        }
+      }
     },
     "Create speaker…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Создать спикера…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Создать спикера…"
+          }
+        }
+      }
     },
     "Detected calls and calls you start manually will appear here.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Здесь появятся автоматически найденные и запущенные вручную звонки." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Здесь появятся автоматически найденные и запущенные вручную звонки."
+          }
+        }
+      }
     },
     "Download paused at %@.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загрузка приостановлена на %@." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка приостановлена на %@."
+          }
+        }
+      }
     },
     "Downloading %1$@ of %2$@…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загружено %1$@ из %2$@…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружено %1$@ из %2$@…"
+          }
+        }
+      }
     },
     "End & save": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Завершить и сохранить" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершить и сохранить"
+          }
+        }
+      }
     },
     "Eye could not separate speakers for this call. The transcript and source labels remain available.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Eye не смог разделить спикеров в этом звонке. Расшифровка и подписи источников доступны." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eye не смог разделить спикеров в этом звонке. Расшифровка и подписи источников доступны."
+          }
+        }
+      }
     },
     "Finish recording and save this call now": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Завершить запись и сохранить звонок сейчас" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершить запись и сохранить звонок сейчас"
+          }
+        }
+      }
     },
     "Finishing the recording and saving it to Calls.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Завершаем запись и сохраняем её в «Звонки»." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завершаем запись и сохраняем её в «Звонки»."
+          }
+        }
+      }
     },
     "Finding speakers": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Определяем спикеров" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Определяем спикеров"
+          }
+        }
+      }
     },
     "Finding speakers locally. Unknown voices stay anonymous until you name them.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Спикеры определяются локально. Неизвестные голоса останутся анонимными, пока вы их не назовёте." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спикеры определяются локально. Неизвестные голоса останутся анонимными, пока вы их не назовёте."
+          }
+        }
+      }
     },
     "FluidAudio · local · %@ on disk": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "FluidAudio · локально · %@ на диске" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FluidAudio · локально · %@ на диске"
+          }
+        }
+      }
     },
     "In progress": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Идёт сейчас" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идёт сейчас"
+          }
+        }
+      }
     },
     "Install · %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Установить · %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить · %@"
+          }
+        }
+      }
     },
     "Install the small local model once to separate anonymous speakers. The transcript already works without it.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Один раз установите маленькую локальную модель, чтобы разделять анонимных спикеров. Расшифровка уже работает без неё." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Один раз установите маленькую локальную модель, чтобы разделять анонимных спикеров. Расшифровка уже работает без неё."
+          }
+        }
+      }
     },
     "LOCAL · THIS CALL ONLY": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "ЛОКАЛЬНО · ТОЛЬКО ЭТОТ ЗВОНОК" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ЛОКАЛЬНО · ТОЛЬКО ЭТОТ ЗВОНОК"
+          }
+        }
+      }
     },
     "Loading more calls…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Загружаем ещё звонки…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаем ещё звонки…"
+          }
+        }
+      }
     },
     "No calls yet": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонков пока нет" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонков пока нет"
+          }
+        }
+      }
     },
     "Only the selected interval moves. The original microphone/system source stays unchanged.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Переносится только выбранный интервал. Исходная метка микрофона или системного звука не меняется." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переносится только выбранный интервал. Исходная метка микрофона или системного звука не меняется."
+          }
+        }
+      }
     },
     "Open call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Открыть звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть звонок"
+          }
+        }
+      }
     },
     "Optional local model. Installs only when you choose; no voiceprints leave this call.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Необязательная локальная модель. Устанавливается только по вашему выбору; голосовые отпечатки не покидают этот звонок." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Необязательная локальная модель. Устанавливается только по вашему выбору; голосовые отпечатки не покидают этот звонок."
+          }
+        }
+      }
     },
     "Preparing the local speaker model. Recording and transcripts remain available.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подготавливаем локальную модель спикеров. Запись и расшифровка остаются доступны." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подготавливаем локальную модель спикеров. Запись и расшифровка остаются доступны."
+          }
+        }
+      }
     },
     "Processing": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Обработка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обработка"
+          }
+        }
+      }
     },
     "Ready · gaps": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готово · есть разрывы" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово · есть разрывы"
+          }
+        }
+      }
     },
     "Ready · source labels": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готово · подписи источников" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово · подписи источников"
+          }
+        }
+      }
     },
     "Recording": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись"
+          }
+        }
+      }
     },
     "Refreshing calls": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Обновляем звонки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновляем звонки"
+          }
+        }
+      }
     },
     "Retry speaker model": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Повторить установку модели спикеров" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить установку модели спикеров"
+          }
+        }
+      }
     },
     "Retry speaker processing": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Повторить определение спикеров" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить определение спикеров"
+          }
+        }
+      }
     },
     "Search calls, people, apps, and transcripts": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Искать звонки, людей, приложения и расшифровки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Искать звонки, людей, приложения и расшифровки"
+          }
+        }
+      }
     },
     "Saving to Calls in 30 seconds. You can delete it there later.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Через 30 секунд запись сохранится в «Звонки». Там её можно будет удалить." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Через 30 секунд запись сохранится в «Звонки». Там её можно будет удалить."
+          }
+        }
+      }
     },
     "Separate speakers": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разделять спикеров" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разделять спикеров"
+          }
+        }
+      }
     },
     "Separate speakers · %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разделить спикеров · %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разделить спикеров · %@"
+          }
+        }
+      }
     },
     "Some speaker intervals are omitted from this view; agent/API reads report the truncation honestly.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Часть интервалов спикеров не показана; агент и API явно сообщают об усечении." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часть интервалов спикеров не показана; агент и API явно сообщают об усечении."
+          }
+        }
+      }
     },
     "Speaker name": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Имя спикера" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Имя спикера"
+          }
+        }
+      }
     },
     "Speaker processing is unavailable. The transcript remains available without invented names.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Определение спикеров недоступно. Расшифровка остаётся доступна без выдуманных имён." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Определение спикеров недоступно. Расшифровка остаётся доступна без выдуманных имён."
+          }
+        }
+      }
     },
     "Speakers": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Спикеры" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спикеры"
+          }
+        }
+      }
     },
     "Start a call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Начать звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начать звонок"
+          }
+        }
+      }
     },
     "Stop and permanently remove only this automatically detected call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Остановить и навсегда удалить только этот автоматически найденный звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остановить и навсегда удалить только этот автоматически найденный звонок"
+          }
+        }
+      }
     },
     "The false call stopped, but its local evidence still needs deletion.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ложный звонок остановлен, но его локальные данные ещё нужно удалить." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ложный звонок остановлен, но его локальные данные ещё нужно удалить."
+          }
+        }
+      }
     },
     "The false call is stopped. Permanent local deletion is retrying.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ложный звонок остановлен. Повторяем окончательное локальное удаление." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ложный звонок остановлен. Повторяем окончательное локальное удаление."
+          }
+        }
+      }
     },
     "The call is already finishing. Remove it from Calls when it appears.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок уже завершается. Когда он появится в разделе «Звонки», удалите его там." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок уже завершается. Когда он появится в разделе «Звонки», удалите его там."
+          }
+        }
+      }
     },
     "The call is still recording because its privacy receipt could not be saved.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок продолжает записываться: не удалось сохранить подтверждение приватного удаления." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок продолжает записываться: не удалось сохранить подтверждение приватного удаления."
+          }
+        }
+      }
     },
     "The call could not be finalized safely.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось безопасно завершить звонок." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось безопасно завершить звонок."
+          }
+        }
+      }
     },
     "The call stopped, but permanent removal was not confirmed.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок остановлен, но окончательное удаление не подтверждено." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонок остановлен, но окончательное удаление не подтверждено."
+          }
+        }
+      }
     },
     "This call ending operation is no longer current.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Эта операция завершения звонка уже неактуальна." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта операция завершения звонка уже неактуальна."
+          }
+        }
+      }
     },
     "The name applies only to this call. Eye does not create a reusable voiceprint.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Имя применяется только к этому звонку. Eye не создаёт повторно используемый голосовой отпечаток." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Имя применяется только к этому звонку. Eye не создаёт повторно используемый голосовой отпечаток."
+          }
+        }
+      }
     },
     "The local recording was kept. %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная запись сохранена. %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Локальная запись сохранена. %@"
+          }
+        }
+      }
     },
     "The local recording was kept. Open Calls to retry or delete it.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная запись сохранена. Откройте «Звонки», чтобы повторить или удалить её." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Локальная запись сохранена. Откройте «Звонки», чтобы повторить или удалить её."
+          }
+        }
+      }
     },
     "This isn’t a call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Это не звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не звонок"
+          }
+        }
+      }
     },
     "This wasn’t a call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Это не был звонок" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не был звонок"
+          }
+        }
+      }
     },
     "Trim end": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Конец обрезки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конец обрезки"
+          }
+        }
+      }
     },
     "Trim permanently": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить навсегда" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить навсегда"
+          }
+        }
+      }
     },
     "Trim recording": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Обрезать запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обрезать запись"
+          }
+        }
+      }
     },
     "Trim selected range…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить выбранный диапазон…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить выбранный диапазон…"
+          }
+        }
+      }
     },
     "Trim start": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Начало обрезки" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начало обрезки"
+          }
+        }
+      }
     },
     "Verifying every model file locally…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проверяем каждый файл модели локально…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверяем каждый файл модели локально…"
+          }
+        }
+      }
     },
     "You can open or delete it in ZBS Eye.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Его можно открыть или удалить в ZBS Eye." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Его можно открыть или удалить в ZBS Eye."
+          }
+        }
+      }
     },
     "Wait for the false call to finish permanent deletion before moving storage.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Дождитесь окончательного удаления ложного звонка перед переносом хранилища." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дождитесь окончательного удаления ложного звонка перед переносом хранилища."
+          }
+        }
+      }
     },
     "A call waveform sample could not be read safely.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось безопасно прочитать фрагмент дорожки звонка." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось безопасно прочитать фрагмент дорожки звонка."
+          }
+        }
+      }
     },
     "Audio range selector": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выбор диапазона аудио" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбор диапазона аудио"
+          }
+        }
+      }
     },
     "From %@ to %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "С %@ до %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "С %@ до %@"
+          }
+        }
+      }
     },
     "Building a lightweight preview…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Строим лёгкое превью…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Строим лёгкое превью…"
+          }
+        }
+      }
     },
     "Checking Handy for an existing compatible local Whisper model…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проверяем, есть ли в Handy совместимая локальная модель Whisper…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверяем, есть ли в Handy совместимая локальная модель Whisper…"
+          }
+        }
+      }
     },
     "Checking the local speech model. The recording is already safe.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проверяем локальную речевую модель. Запись уже сохранена." } } }
-    },
-    "Delete permanently": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить навсегда" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверяем локальную речевую модель. Запись уже сохранена."
+          }
+        }
+      }
     },
     "Delete selected audio…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить выбранное аудио…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить выбранное аудио…"
+          }
+        }
+      }
     },
     "Delete the selected audio?": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить выбранное аудио?" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить выбранное аудио?"
+          }
+        }
+      }
     },
     "Drag across the recording to select audio": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проведите по дорожке, чтобы выбрать аудио" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проведите по дорожке, чтобы выбрать аудио"
+          }
+        }
+      }
     },
     "Drag across the waveform, then refine either edge. Only audio inside the blue range is deleted; the rest of the call keeps its original time.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проведите по дорожке, затем уточните границы. Удалится только аудио внутри синего диапазона; остальная часть звонка сохранит исходное время." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проведите по дорожке, затем уточните границы. Удалится только аудио внутри синего диапазона; остальная часть звонка сохранит исходное время."
+          }
+        }
+      }
     },
     "Drag to select audio. Drag either blue edge to refine the range.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Проведите, чтобы выбрать аудио. Потяните любую синюю границу, чтобы уточнить диапазон." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проведите, чтобы выбрать аудио. Потяните любую синюю границу, чтобы уточнить диапазон."
+          }
+        }
+      }
     },
     "Edit recording": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Редактировать запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Редактировать запись"
+          }
+        }
+      }
     },
     "Last 5 minutes": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Последние 5 минут" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последние 5 минут"
+          }
+        }
+      }
     },
     "Last minute": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Последняя минута" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последняя минута"
+          }
+        }
+      }
     },
     "No selection": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Диапазон не выбран" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диапазон не выбран"
+          }
+        }
+      }
     },
     "Others": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Другие" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Другие"
+          }
+        }
+      }
     },
     "Preparing local transcription": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готовим локальную расшифровку" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовим локальную расшифровку"
+          }
+        }
+      }
     },
     "Selected %@–%@ · %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выбрано %@–%@ · %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрано %@–%@ · %@"
+          }
+        }
+      }
     },
     "Preview others": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Слушать других" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слушать других"
+          }
+        }
+      }
     },
     "Preview you": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Слушать себя" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слушать себя"
+          }
+        }
+      }
     },
     "Stop preview": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Остановить прослушивание" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остановить прослушивание"
+          }
+        }
+      }
     },
     "System audio outside calls": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Системный звук вне звонков" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Системный звук вне звонков"
+          }
+        }
+      }
     },
     "The selected range has no playable audio on this source.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "В выбранном диапазоне нет доступного аудио с этого источника." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В выбранном диапазоне нет доступного аудио с этого источника."
+          }
+        }
+      }
     },
     "Turn this off to keep ordinary playback out of Timeline and avoid waking meeting tools. A confirmed or manually started call still records separate microphone and system tracks; Audio Off disables both.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выключите, чтобы обычное воспроизведение не попадало в Таймлайн и не будило приложения для звонков. Подтверждённый или запущенный вручную звонок всё равно пишет микрофон и системный звук раздельно; режим «Аудио выключено» отключает оба источника." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключите, чтобы обычное воспроизведение не попадало в Таймлайн и не будило приложения для звонков. Подтверждённый или запущенный вручную звонок всё равно пишет микрофон и системный звук раздельно; режим «Аудио выключено» отключает оба источника."
+          }
+        }
+      }
     },
     "Using %@ from Handy. Eye stores no second model copy.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Используем %@ из Handy. Eye не хранит вторую копию модели." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Используем %@ из Handy. Eye не хранит вторую копию модели."
+          }
+        }
+      }
     },
     "%@–%@ (%@) will be physically removed, including derived transcript and speaker evidence. This cannot be undone.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "%@–%@ (%@) будет физически удалено вместе с производными расшифровкой и данными спикеров. Это нельзя отменить." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@–%@ (%@) будет физически удалено вместе с производными расшифровкой и данными спикеров. Это нельзя отменить."
+          }
+        }
+      }
     },
     "You": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Вы" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вы"
+          }
+        }
+      }
     },
     "%lld blocked": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Заблокировано: %lld" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Заблокировано: %lld"
+          }
+        }
+      }
     },
     "retry available": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "можно повторить" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "можно повторить"
+          }
+        }
+      }
     },
     "Browser Capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Захват браузера" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Захват браузера"
+          }
+        }
+      }
     },
     "Browser Bridge": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Браузерный мост" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Браузерный мост"
+          }
+        }
+      }
     },
     "Paused with recording": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приостановлено вместе с записью" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приостановлено вместе с записью"
+          }
+        }
+      }
     },
     "Connected · active tab only": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подключено · только активная вкладка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключено · только активная вкладка"
+          }
+        }
+      }
     },
     "Waiting for the active tab": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ждём активную вкладку" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ждём активную вкладку"
+          }
+        }
+      }
     },
     "Off until you enable the extension": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выключено, пока вы не включите расширение" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключено, пока вы не включите расширение"
+          }
+        }
+      }
     },
     "Browser Capture is off by default. After you enable the extension, it reads only the active tab in the focused Chromium window—and only while ZBS Eye is recording.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Захват браузера по умолчанию выключен. После включения расширение читает только активную вкладку активного окна Chromium — и только пока ZBS Eye записывает." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Захват браузера по умолчанию выключен. После включения расширение читает только активную вкладку активного окна Chromium — и только пока ZBS Eye записывает."
+          }
+        }
+      }
     },
     "Install": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Установка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установка"
+          }
+        }
+      }
     },
     "Open Chrome Web Store": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Открыть Chrome Web Store" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть Chrome Web Store"
+          }
+        }
+      }
     },
     "Chrome Web Store": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Chrome Web Store" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chrome Web Store"
+          }
+        }
+      }
     },
     "Reveal bundled extension": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Показать встроенное расширение" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать встроенное расширение"
+          }
+        }
+      }
     },
     "Fallback: open chrome://extensions, turn on Developer mode, choose Load unpacked, then select the revealed Extension folder.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запасной путь: откройте chrome://extensions, включите режим разработчика, выберите «Загрузить распакованное» и укажите показанную папку Extension." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запасной путь: откройте chrome://extensions, включите режим разработчика, выберите «Загрузить распакованное» и укажите показанную папку Extension."
+          }
+        }
+      }
     },
     "Write-only token": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Токен только для записи" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Токен только для записи"
+          }
+        }
+      }
     },
     "Copied": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Скопировано" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировано"
+          }
+        }
+      }
     },
     "Paste this token into the extension. It can submit rendered page text to this Mac, but it cannot read Search, Timeline, screenshots, audio, or calls.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Вставьте этот токен в расширение. Оно может отправлять текст страниц на этот Mac, но не может читать Поиск, Таймлайн, снимки экрана, аудио или звонки." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вставьте этот токен в расширение. Оно может отправлять текст страниц на этот Mac, но не может читать Поиск, Таймлайн, снимки экрана, аудио или звонки."
+          }
+        }
+      }
     },
     "Sent locally: visible rendered text, page title, and URL. Never sent: passwords, input or textarea values, selected form values, hidden elements, scripts, or styles.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локально передаются: видимый текст, заголовок страницы и URL. Никогда не передаются: пароли, значения input и textarea, выбранные значения форм, скрытые элементы, скрипты и стили." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Локально передаются: видимый текст, заголовок страницы и URL. Никогда не передаются: пароли, значения input и textarea, выбранные значения форм, скрытые элементы, скрипты и стили."
+          }
+        }
+      }
     },
     "Read Browser Bridge privacy details": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подробнее о приватности Browser Bridge" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подробнее о приватности Browser Bridge"
+          }
+        }
+      }
     },
     "Connected": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подключено" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключено"
+          }
+        }
+      }
     },
     "Allow capture in macOS Settings. ZBS Eye will retry after macOS reports that access is granted.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разрешите запись в настройках macOS. ZBS Eye повторит попытку, когда macOS подтвердит доступ." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешите запись в настройках macOS. ZBS Eye повторит попытку, когда macOS подтвердит доступ."
+          }
+        }
+      }
     },
     "Capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись"
+          }
+        }
+      }
     },
     "Capture coverage could not be verified for this range. Missing results do not prove inactivity.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось проверить полноту записи в этом диапазоне. Отсутствие результатов не доказывает бездействие." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось проверить полноту записи в этом диапазоне. Отсутствие результатов не доказывает бездействие."
+          }
+        }
+      }
     },
     "Capture may be incomplete for %@ in this range. Missing results do not prove inactivity.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись в этом диапазоне может быть неполной для %1$@. Отсутствие результатов не доказывает бездействие." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись в этом диапазоне может быть неполной для %1$@. Отсутствие результатов не доказывает бездействие."
+          }
+        }
+      }
     },
     "Capture needs repair": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись требует восстановления" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись требует восстановления"
+          }
+        }
+      }
     },
     "Capture permission needed": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нужен доступ к записи" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нужен доступ к записи"
+          }
+        }
+      }
     },
     "If it still fails, quit other apps currently using screen capture.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Если не помогло, закройте другие приложения, которые сейчас записывают экран." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если не помогло, закройте другие приложения, которые сейчас записывают экран."
+          }
+        }
+      }
     },
     "Log out or restart the Mac only as the final macOS recovery step.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выходите из учётной записи или перезагружайте Mac только как последний шаг восстановления macOS." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выходите из учётной записи или перезагружайте Mac только как последний шаг восстановления macOS."
+          }
+        }
+      }
     },
     "Recovering capture…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Восстанавливаем запись…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстанавливаем запись…"
+          }
+        }
+      }
     },
     "Repair Capture": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Восстановить запись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановить запись"
+          }
+        }
+      }
     },
     "Screen": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Экран" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Экран"
+          }
+        }
+      }
     },
     "Try the Eye-owned repair once.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Один раз запустите восстановление средствами Eye." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Один раз запустите восстановление средствами Eye."
+          }
+        }
+      }
     },
     "ZBS Eye is rebuilding only its own capture resources.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "ZBS Eye пересоздаёт только собственные ресурсы записи." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ZBS Eye пересоздаёт только собственные ресурсы записи."
+          }
+        }
+      }
     },
     "ZBS Eye stopped automatic retries. Your recording choice and existing history are safe.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "ZBS Eye остановил автоматические попытки. Ваш выбор записи и существующая история сохранены." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ZBS Eye остановил автоматические попытки. Ваш выбор записи и существующая история сохранены."
+          }
+        }
+      }
     },
     "Capture repair could not safely finish — retry repair": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось безопасно завершить восстановление записи — повторите попытку" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось безопасно завершить восстановление записи — повторите попытку"
+          }
+        }
+      }
     },
     "recovering": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "восстанавливается" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "восстанавливается"
+          }
+        }
+      }
     },
     "repair needed": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "нужно восстановление" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "нужно восстановление"
+          }
+        }
+      }
     },
     "permission needed": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "нужен доступ" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "нужен доступ"
+          }
+        }
+      }
     },
     "suspended": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "приостановлено" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "приостановлено"
+          }
+        }
+      }
     },
     "off": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "выключено" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "выключено"
+          }
+        }
+      }
     },
     "Add an app…": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Добавить приложение…" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить приложение…"
+          }
+        }
+      }
     },
     "Allow automatic Calls for %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разрешить автозапись звонков для %@" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешить автозапись звонков для %@"
+          }
+        }
+      }
     },
     "Always": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Всегда" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всегда"
+          }
+        }
+      }
     },
     "Eligible microphone use starts a Call even while screen recording is stopped. Audio Off or privacy pause disables it.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подходящее приложение запускает запись звонка даже при остановленной записи экрана. Режим «Аудио выключено» или пауза приватности отключают это." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подходящее приложение запускает запись звонка даже при остановленной записи экрана. Режим «Аудио выключено» или пауза приватности отключают это."
+          }
+        }
+      }
     },
     "Don’t auto-record": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не записывать автоматически" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не записывать автоматически"
+          }
+        }
+      }
     },
     "Don’t auto-record these apps": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не записывать эти приложения автоматически" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не записывать эти приложения автоматически"
+          }
+        }
+      }
     },
     "Mic in use": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микрофон используется" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Микрофон используется"
+          }
+        }
+      }
     },
     "Listening for microphone use": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ожидание активности микрофона" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидание активности микрофона"
+          }
+        }
+      }
     },
     "Recording a Call": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись звонка" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись звонка"
+          }
+        }
+      }
     },
     "Microphone — when Audio is enabled, eligible apps start a local Call; relays like Krisp only join one": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микрофон — при включённом аудио подходящие приложения запускают локальную запись звонка; ретрансляторы вроде Krisp могут только присоединиться" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Микрофон — при включённом аудио подходящие приложения запускают локальную запись звонка; ретрансляторы вроде Krisp могут только присоединиться"
+          }
+        }
+      }
     },
     "Never auto-record %@": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Никогда не записывать %@ автоматически" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Никогда не записывать %@ автоматически"
+          }
+        }
+      }
     },
     "Never auto-record %@?": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Больше никогда не записывать %@ автоматически?" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Больше никогда не записывать %@ автоматически?"
+          }
+        }
+      }
     },
     "Never auto-record this app?": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Больше никогда не записывать это приложение автоматически?" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Больше никогда не записывать это приложение автоматически?"
+          }
+        }
+      }
     },
     "Save this Call and stop this app from starting automatic Calls": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сохранить этот звонок и запретить приложению запускать автозапись" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить этот звонок и запретить приложению запускать автозапись"
+          }
+        }
+      }
     },
     "The current Call will be saved. Future microphone use by this app won’t start a Call. Screen recording is unchanged.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Текущий звонок сохранится. В дальнейшем микрофон этого приложения не будет запускать запись звонка. Запись экрана не изменится." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текущий звонок сохранится. В дальнейшем микрофон этого приложения не будет запускать запись звонка. Запись экрана не изменится."
+          }
+        }
+      }
     },
     "Their screen and text aren't recorded. This setting does not change automatic Call recording.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Экран и текст этих приложений не записываются. Эта настройка не влияет на автоматическую запись звонков." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Экран и текст этих приложений не записываются. Эта настройка не влияет на автоматическую запись звонков."
+          }
+        }
+      }
     },
     "These apps can still appear in screen history. This list only prevents them from automatically starting a Call when they use the microphone.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Эти приложения по-прежнему могут попадать в историю экрана. Список только запрещает им автоматически запускать запись звонка при использовании микрофона." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эти приложения по-прежнему могут попадать в историю экрана. Список только запрещает им автоматически запускать запись звонка при использовании микрофона."
+          }
+        }
+      }
     },
     "This app can still appear in screen history, but it won't automatically start a Call.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Приложение по-прежнему может попадать в историю экрана, но не будет автоматически запускать запись звонка." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Приложение по-прежнему может попадать в историю экрана, но не будет автоматически запускать запись звонка."
+          }
+        }
+      }
     },
     "Turn this off to keep ordinary playback out of Timeline. An automatically detected or manually started Call still records separate microphone and system tracks; Audio Off disables both.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Выключите это, чтобы обычное воспроизведение не попадало в Таймлайн. Автоматически найденный или запущенный вручную звонок всё равно пишет отдельные дорожки микрофона и системного звука; режим «Аудио выключено» отключает обе." } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключите это, чтобы обычное воспроизведение не попадало в Таймлайн. Автоматически найденный или запущенный вручную звонок всё равно пишет отдельные дорожки микрофона и системного звука; режим «Аудио выключено» отключает обе."
+          }
+        }
+      }
     },
     "Waiting": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Ожидание" } } }
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидание"
+          }
+        }
+      }
+    },
+    "%lld passages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld passages"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реплик: %lld"
+          }
+        }
+      }
+    },
+    "%lld repeated passages hidden; original text kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld repeated passages hidden; original text kept."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрыто повторов: %lld. Исходный текст сохранён."
+          }
+        }
+      }
+    },
+    "A recorded audio file is missing or incomplete.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A recorded audio file is missing or incomplete."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудиофайл отсутствует или записан не полностью."
+          }
+        }
+      }
+    },
+    "Apply range": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply range"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Применить границы"
+          }
+        }
+      }
+    },
+    "Assign this passage to a participant": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Assign this passage to a participant"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назначить участника этой реплике"
+          }
+        }
+      }
+    },
+    "Audio and transcript saved · Show in Finder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio and transcript saved · Show in Finder"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудио и текст сохранены · Открыть в Finder"
+          }
+        }
+      }
+    },
+    "Audio saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio saved"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Аудио сохранено"
+          }
+        }
+      }
+    },
+    "Automatic transcript · verify exact quotations with audio": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic transcript · verify exact quotations with audio"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматический текст · точные цитаты сверяйте со звуком"
+          }
+        }
+      }
+    },
+    "Back 15 seconds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back 15 seconds"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назад на 15 секунд"
+          }
+        }
+      }
+    },
+    "Both sources": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Both sources"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оба источника"
+          }
+        }
+      }
+    },
+    "Calls: %@": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Звонки: %@"
+          }
+        }
+      }
+    },
+    "Choose Record Timeline and work in your apps. Your screen history will appear here.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите «Записывать историю» и работайте в приложениях. Здесь появится история вашего экрана."
+          }
+        }
+      }
+    },
+    "Choose a valid audio range.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a valid audio range."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите корректный диапазон аудио."
+          }
+        }
+      }
+    },
+    "Choose conversation or fragment": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose conversation or fragment"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать разговор или фрагмент"
+          }
+        }
+      }
+    },
+    "Clear search": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clear search"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистить поиск"
+          }
+        }
+      }
+    },
+    "Close search": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть поиск"
+          }
+        }
+      }
+    },
+    "Conversation end, hours minutes seconds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation end, hours minutes seconds"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конец разговора: часы, минуты, секунды"
+          }
+        }
+      }
+    },
+    "Conversation start, hours minutes seconds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation start, hours minutes seconds"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начало разговора: часы, минуты, секунды"
+          }
+        }
+      }
+    },
+    "Conversation · %@–%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation · %@–%@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разговор · %@–%@"
+          }
+        }
+      }
+    },
+    "Copy text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy text"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копировать текст"
+          }
+        }
+      }
+    },
+    "Delete a recording range": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить часть записи"
+          }
+        }
+      }
+    },
+    "Delete recording range": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить часть записи"
+          }
+        }
+      }
+    },
+    "Edit search": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить запрос"
+          }
+        }
+      }
+    },
+    "End here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End here"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конец здесь"
+          }
+        }
+      }
+    },
+    "Error details": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подробности ошибки"
+          }
+        }
+      }
+    },
+    "Exporting…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exporting…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняю…"
+          }
+        }
+      }
+    },
+    "Final": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Окончательная"
+          }
+        }
+      }
+    },
+    "Forward 15 seconds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forward 15 seconds"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вперёд на 15 секунд"
+          }
+        }
+      }
+    },
+    "Hide repeated text from both sources": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide repeated text from both sources"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрывать повторяющийся текст двух источников"
+          }
+        }
+      }
+    },
+    "History couldn’t be opened": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось открыть историю"
+          }
+        }
+      }
+    },
+    "Listen to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listen to %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прослушать голос: %@"
+          }
+        }
+      }
+    },
+    "Listen to a voice sample, then name or merge the participant.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Listen to a voice sample, then name or merge the participant."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прослушайте образец голоса, затем подпишите или объедините участника."
+          }
+        }
+      }
+    },
+    "Loading the complete transcript…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading the complete transcript…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загружаю полную расшифровку…"
+          }
+        }
+      }
+    },
+    "Merge with": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Merge with"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Объединить с"
+          }
+        }
+      }
+    },
+    "No matches": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Совпадений нет"
+          }
+        }
+      }
+    },
+    "No matching passages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching passages"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Совпадений нет"
+          }
+        }
+      }
+    },
+    "No recorded moments match “%@”. Try fewer words or another phrase.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В истории нет совпадений для «%@». Попробуйте сократить запрос или написать иначе."
+          }
+        }
+      }
+    },
+    "No transcript text yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No transcript text yet"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расшифровки пока нет"
+          }
+        }
+      }
+    },
+    "Only this working view changes. The full recording stays available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only this working view changes. The full recording stays available."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Меняется только рабочий диапазон. Полная запись остаётся доступной."
+          }
+        }
+      }
+    },
+    "Open diagnostics": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть диагностику"
+          }
+        }
+      }
+    },
+    "Open diagnostics to check storage and access to your history.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Откройте диагностику, чтобы проверить хранилище и доступ к истории."
+          }
+        }
+      }
+    },
+    "Original recording range": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original recording range"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Диапазон исходной записи"
+          }
+        }
+      }
+    },
+    "Participant %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Participant %lld"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Участник %lld"
+          }
+        }
+      }
+    },
+    "Participants": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Participants"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Участники"
+          }
+        }
+      }
+    },
+    "Pausing Timeline does not stop automatic Calls. Choose Don’t record in the Call recording control or use privacy pause to stop them.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пауза истории не отключает автоматическую запись звонков. Выберите «Не записывать» в управлении звонками или включите паузу приватности."
+          }
+        }
+      }
+    },
+    "Play passage at %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play passage at %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слушать реплику с %@"
+          }
+        }
+      }
+    },
+    "Playback waits while a call is recording": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playback waits while a call is recording"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прослушивание доступно после записи звонка"
+          }
+        }
+      }
+    },
+    "Preview possible conversation start · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview possible conversation start · %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прослушать возможное начало разговора · %@"
+          }
+        }
+      }
+    },
+    "Provisional": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предварительная"
+          }
+        }
+      }
+    },
+    "Recording & privacy": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись и приватность"
+          }
+        }
+      }
+    },
+    "Recording details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording details"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Детали записи"
+          }
+        }
+      }
+    },
+    "Recording position": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording position"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позиция в записи"
+          }
+        }
+      }
+    },
+    "Rename…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rename…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Переименовать…"
+          }
+        }
+      }
+    },
+    "Save audio + text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save audio + text"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить аудио и текст"
+          }
+        }
+      }
+    },
+    "Save audio + text…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save audio + text…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить аудио и текст…"
+          }
+        }
+      }
+    },
+    "Search couldn’t finish": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выполнить поиск"
+          }
+        }
+      }
+    },
+    "Search this conversation": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search this conversation"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поиск по разговору"
+          }
+        }
+      }
+    },
+    "Send question": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить вопрос"
+          }
+        }
+      }
+    },
+    "Show full recording": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full recording"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Полная запись"
+          }
+        }
+      }
+    },
+    "Start here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start here"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Начало здесь"
+          }
+        }
+      }
+    },
+    "Suggested from recurring voices. Listen before applying these boundaries.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Suggested from recurring voices. Listen before applying these boundaries."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предложение по повторяющимся голосам. Прослушайте начало перед применением границ."
+          }
+        }
+      }
+    },
+    "The recording changed. Open it again before exporting.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recording changed. Open it again before exporting."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись изменилась. Откройте её заново перед экспортом."
+          }
+        }
+      }
+    },
+    "This range has no recorded audio on the selected source.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This range has no recorded audio on the selected source."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В выбранном диапазоне нет записи этого источника."
+          }
+        }
+      }
+    },
+    "Timestamps below start at the exported audio. Boundary passages may be partial.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Timestamps below start at the exported audio. Boundary passages may be partial."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Таймкоды ниже отсчитываются от начала сохранённого аудио. Реплики на границах могут быть неполными."
+          }
+        }
+      }
+    },
+    "Transcribe selected conversation again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe selected conversation again"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распознать выбранный разговор заново"
+          }
+        }
+      }
+    },
+    "Transcribing…": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribing…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распознаю…"
+          }
+        }
+      }
+    },
+    "Try again": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить"
+          }
+        }
+      }
+    },
+    "Try again. If the problem continues, open Settings and check Repair & Diagnostics.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попробуйте ещё раз. Если ошибка повторится, откройте «Восстановление и диагностика» в настройках."
+          }
+        }
+      }
+    },
+    "Try another word or show the full recording.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try another word or show the full recording."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попробуйте другое слово или откройте полную запись."
+          }
+        }
+      }
+    },
+    "Video": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Видео"
+          }
+        }
+      }
+    },
+    "Video details": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сведения о видео"
+          }
+        }
+      }
+    },
+    "You can still listen to the recording.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can still listen to the recording."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись уже можно прослушать."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

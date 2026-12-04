@@ -256,6 +256,10 @@ actor CallTranscriptWorker {
 
     private func performOne(nowMs: Int64) async -> CallTranscriptWorkerRunResult {
         guard !isWorkSuspended, !Task.isCancelled else { return .suspended }
+        // Reserving speech drains backfill and unloads e5. Idle polling must
+        // not force the screen indexer to reload its model every five seconds.
+        guard await repository.hasClaimableTranscriptJob() else { return .idle }
+        guard !isWorkSuspended, !Task.isCancelled else { return .suspended }
         guard let backend = await backendProvider() else { return .modelUnavailable }
 
         let lease: AIComputeLease
@@ -452,6 +456,8 @@ actor CallTranscriptWorker {
         }
         var planned: [WhisperHelperAudioRange] = []
         for chunk in sortedChunks {
+            if let raw = evidence.job.conversationSource,
+               let source = CallConversationSource(rawValue: raw), !source.includes(chunk.source) { continue }
             guard chunk.callId == evidence.job.callId,
                   chunk.mediaGeneration == evidence.job.mediaGeneration,
                   chunk.bytes > 0,

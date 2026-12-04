@@ -2,7 +2,6 @@ import Foundation
 import Observation
 
 enum AISetupPath: String, Sendable, CaseIterable, Identifiable {
-    case onThisMac
     case accountOrCode
     case apiProvider
 
@@ -10,8 +9,7 @@ enum AISetupPath: String, Sendable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .onThisMac: return String(localized: "On this Mac")
-        case .accountOrCode: return String(localized: "Account or Code")
+        case .accountOrCode: return String(localized: "Subscription")
         case .apiProvider: return String(localized: "API Provider")
         }
     }
@@ -42,7 +40,7 @@ final class AISetupPresentation {
     private(set) var isPresented = false
     private(set) var sessionID: UUID?
     private(set) var origin: AISetupOrigin?
-    var selectedPath: AISetupPath = .onThisMac {
+    var selectedPath: AISetupPath = .accountOrCode {
         didSet {
             guard selectedPath != oldValue else { return }
             selectedProvider = nil
@@ -56,8 +54,6 @@ final class AISetupPresentation {
 
     static func providers(for path: AISetupPath) -> [AIProvider] {
         switch path {
-        case .onThisMac:
-            return [.zbsEyeLocal, .ollama, .lmstudio, .custom]
         case .accountOrCode:
             return [.codex, .claudeCode]
         case .apiProvider:
@@ -69,7 +65,7 @@ final class AISetupPresentation {
         guard let provider,
               let modelID,
               !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return String(localized: "AI Off")
+            return String(localized: "Not connected")
         }
         return "\(provider.displayName) · \(modelID)"
     }
@@ -82,7 +78,7 @@ final class AISetupPresentation {
         let id = UUID()
         sessionID = id
         origin = requestedOrigin
-        selectedPath = .onThisMac
+        selectedPath = .accountOrCode
         selectedProvider = nil
         activationError = nil
         isPresented = true

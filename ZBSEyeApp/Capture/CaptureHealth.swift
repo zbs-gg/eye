@@ -1,5 +1,26 @@
 import Foundation
 
+enum CaptureError: Error, Equatable {
+    case noShareableApplications
+    case privacyInventoryIncomplete
+    case noDisplay
+    case encodeFailed
+    case staleGeneration
+    case streamStartFailed
+    case streamUpdateFailed
+    case streamStopUnconfirmed
+
+    /// Superseded work is normal. Every actual capture failure enters the
+    /// durable, bounded recovery path instead of leaving a green status behind.
+    var healthFailureReason: CaptureHealthReason? {
+        switch self {
+        case .staleGeneration, .privacyInventoryIncomplete: nil
+        case .streamStartFailed, .streamUpdateFailed, .streamStopUnconfirmed: .screenStreamStopped
+        case .noDisplay, .noShareableApplications, .encodeFailed: .screenRequestFailed
+        }
+    }
+}
+
 enum CaptureLeg: String, Codable, Sendable, Hashable, CaseIterable {
     case screen
     case systemAudio
@@ -40,6 +61,7 @@ enum CaptureSuspensionReason: String, Codable, Sendable, Equatable {
 
 enum CaptureHealthReason: String, Codable, Sendable, Equatable {
     case awaitingVerifiedProgress
+    case nativeScreenshot
     case staticDuplicate
     case userIdle
     case privacyExcluded
@@ -100,6 +122,16 @@ struct CaptureLegHealth: Codable, Sendable, Equatable {
 }
 
 extension CaptureLegHealth {
+    /// Static/idle compositor events count; elapsed time since a saved image
+    /// does not. Never animate an unverified startup or an old health sample.
+    func hasRecentVerifiedProgress(at nowMs: Int64, maximumAgeMs: Int64 = 8_000) -> Bool {
+        guard state == .healthy, reason != .awaitingVerifiedProgress,
+              let lastVerifiedProgressAtMs else { return false }
+        return nowMs >= lastVerifiedProgressAtMs
+            && nowMs - lastVerifiedProgressAtMs <= maximumAgeMs
+    }
+
+
     var needsExplicitRepair: Bool {
         state == .repairRequired || (state == .recovering && attempt == 0)
     }
@@ -189,6 +221,7 @@ enum CaptureHealthEffect: Sendable, Equatable {
 }
 
 enum CaptureHealthEvent: Sendable, Equatable {
+    case screenStreamWillRestart
     case intentChanged(CaptureIntent)
     case permissionChanged(CaptureLeg, CapturePermissionState)
     case suspensionChanged(CaptureSuspensionReason?)
@@ -316,6 +349,14 @@ struct CaptureHealthReducer: Sendable, Equatable {
     mutating func reduce(_ event: CaptureHealthEvent, at nowMs: Int64) -> [CaptureHealthEffect] {
         let effects: [CaptureHealthEffect]
         switch event {
+        case .screenStreamWillRestart:
+            if var screen = snapshot.legs[.screen], screen.state == .healthy {
+                screen.reason = .awaitingVerifiedProgress
+                screen.lastVerifiedProgressAtMs = nil
+                screen.stateSinceMs = nowMs
+                snapshot.legs[.screen] = screen
+            }
+            effects = []
         case .intentChanged(let intent):
             snapshot.intent = intent
             effects = CaptureLeg.allCases.compactMap { leg in
@@ -356,6 +397,11 @@ struct CaptureHealthReducer: Sendable, Equatable {
         switch observation.kind {
         case .intentional(let reason):
             staleSuspicions[observation.leg] = nil
+            // Skipping content is not the first verified compositor callback
+            // after startup or a deliberate physical stream replacement.
+            if leg.state == .healthy, leg.reason == .awaitingVerifiedProgress {
+                return []
+            }
             setReason(reason, for: observation.leg)
             return []
 

@@ -56,6 +56,15 @@ final class ZBSEyeDatabase: Sendable {
             }
             try db.execute(sql: "PRAGMA busy_timeout = 5000")
             try db.execute(sql: "PRAGMA mmap_size = \(mmapBytes)")   // 0 on an external volume — anti-corruption
+            db.add(function: DatabaseFunction("eye_icontains", argumentCount: 2, pure: true) { values in
+                guard values.count == 2,
+                      let haystack = String.fromDatabaseValue(values[0]),
+                      let needle = String.fromDatabaseValue(values[1]) else {
+                    return false
+                }
+                if needle.isEmpty { return true }
+                return haystack.localizedStandardContains(needle)
+            })
             // Register sqlite-vec (static, no loadable extension) on every pool connection.
             // We check rc — otherwise the error would surface later as "no such module: vec0".
             if let conn = db.sqliteConnection {
@@ -90,6 +99,8 @@ final class ZBSEyeDatabase: Sendable {
             "v15_capture_coverage",
             "v16_review_summaries",
             "v17_call_video",
+            "v18_call_conversation",
+            "v19_call_speaker_profiles",
         ]
     private static func warnIfNewerSchema(_ pool: DatabasePool) {
         let applied = (try? pool.read { db in
@@ -1102,6 +1113,33 @@ final class ZBSEyeDatabase: Sendable {
                           AND s.mediaGeneration = NEW.mediaGeneration AND s.epoch = NEW.epoch
                     ) THEN RAISE(ABORT, 'call video segment span mismatch') END;
                 END;
+                """)
+        }
+        m.registerMigration("v18_call_conversation") { db in
+            try db.execute(sql: """
+                CREATE TABLE call_conversation_settings (
+                    callId INTEGER PRIMARY KEY REFERENCES calls(id) ON DELETE CASCADE,
+                    mediaGeneration INTEGER NOT NULL,
+                    selectionJSON TEXT NOT NULL
+                );
+                ALTER TABLE call_transcript_jobs ADD COLUMN conversationSource TEXT;
+                """)
+        }
+        m.registerMigration("v19_call_speaker_profiles") { db in
+            try db.execute(sql: """
+                CREATE TABLE call_speaker_profiles (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    displayName     TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                    isSelf          INTEGER NOT NULL DEFAULT 0 CHECK (isSelf IN (0, 1)),
+                    embeddingBlob   BLOB,
+                    sampleCount     INTEGER NOT NULL DEFAULT 0 CHECK (sampleCount >= 0),
+                    createdAtMs     INTEGER NOT NULL,
+                    updatedAtMs     INTEGER NOT NULL
+                );
+                CREATE INDEX idx_call_speaker_profiles_recent
+                    ON call_speaker_profiles(isSelf DESC, updatedAtMs DESC, displayName);
+
+                ALTER TABLE call_speaker_clusters ADD COLUMN embeddingBlob BLOB;
                 """)
         }
         return m

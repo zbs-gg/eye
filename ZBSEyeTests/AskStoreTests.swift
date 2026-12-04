@@ -56,10 +56,19 @@ final class AskStoreTests: XCTestCase {
         }
     }
 
-    func testUnavailableSelectionRetainsDraftAndScopeWithoutCallingService() async {
+    func testUnavailableSelectionStillRunsLocalSearchAndReturnsSources() async {
         let readiness = MutableAskReadiness(nil)
         let execution = context(provider: .ollama, model: "local", local: true)
-        let service = ImmediateAskAnswering(result: .success(answer(execution: execution)))
+        let localAnswer = AskService.Answer(
+            text: "Closest local match [1]",
+            truncated: false,
+            sources: [searchResult(id: 41, appName: "ChatGPT")],
+            provenance: nil
+        )
+        let service = ImmediateAskAnswering(
+            result: .success(answer(execution: execution)),
+            searchResult: .success(localAnswer)
+        )
         let workspace = WorkspaceStore(
             now: Date(timeIntervalSince1970: 1_000),
             calendar: Calendar(identifier: .gregorian),
@@ -75,13 +84,46 @@ final class AskStoreTests: XCTestCase {
         XCTAssertFalse(store.llmReady)
         store.input = "Question"
         store.send()
+        await waitUntilIdle(store)
 
         let calls = await service.callCount()
         XCTAssertEqual(calls, 0)
-        XCTAssertTrue(store.messages.isEmpty)
-        XCTAssertEqual(store.input, "Question")
+        let searchCalls = await service.searchCallCount()
+        XCTAssertEqual(searchCalls, 1)
+        XCTAssertEqual(store.messages.map(\.text), ["Question", "Closest local match [1]"])
+        XCTAssertEqual(store.messages.last?.sources.compactMap(\.appName), ["ChatGPT"])
+        XCTAssertTrue(store.input.isEmpty)
         XCTAssertEqual(workspace.captureAskScope(), originalScope)
         XCTAssertFalse(store.busy)
+    }
+
+    func testProviderFailureFallsBackToLocalSearchWithoutShowingProviderError() async {
+        let execution = context(provider: .lmstudio, model: "local", local: true)
+        let service = ImmediateAskAnswering(
+            result: .failure(.selectionUnavailable),
+            searchResult: .success(AskService.Answer(
+                text: "Closest local match [1]",
+                truncated: false,
+                sources: [searchResult(id: 42, appName: "Claude")],
+                provenance: nil
+            ))
+        )
+        let store = AskStore(
+            service: service,
+            readiness: MutableAskReadiness(execution)
+        )
+
+        store.input = "Where did I discuss the UX audit?"
+        store.send()
+        await waitUntilIdle(store)
+
+        let generatedCalls = await service.callCount()
+        let localSearchCalls = await service.searchCallCount()
+        XCTAssertEqual(generatedCalls, 1)
+        XCTAssertEqual(localSearchCalls, 1)
+        XCTAssertEqual(store.messages.last?.text, "Closest local match [1]")
+        XCTAssertFalse(store.messages.last?.text.contains("⚠️") == true)
+        XCTAssertNil(store.messages.last?.provenance)
     }
 
     func testCloudSelectionEasterEggDoesNotClaimZeroEgress() async {
@@ -304,6 +346,20 @@ final class AskStoreTests: XCTestCase {
         )
     }
 
+    private func searchResult(id: Int64, appName: String) -> SearchResult {
+        SearchResult(
+            id: id,
+            kind: .screen,
+            ts: Date(timeIntervalSince1970: 1_800_000_000),
+            bundleId: "test.\(appName.lowercased())",
+            appName: appName,
+            windowTitle: "UX audit",
+            browserURL: nil,
+            snippet: "UX audit discussion",
+            relativePath: nil
+        )
+    }
+
     private func waitUntilIdle(_ store: AskStore) async {
         for _ in 0..<2_000 {
             if !store.busy { return }
@@ -338,10 +394,16 @@ private final class MutableAskReadiness: AskReadinessProviding {
 
 private actor ImmediateAskAnswering: AskAnswering {
     private let result: Result<AskService.Answer, AskServiceError>
+    private let localSearchResult: Result<AskService.Answer, AskServiceError>
     private var count = 0
+    private var searchCount = 0
 
-    init(result: Result<AskService.Answer, AskServiceError>) {
+    init(
+        result: Result<AskService.Answer, AskServiceError>,
+        searchResult: Result<AskService.Answer, AskServiceError>? = nil
+    ) {
         self.result = result
+        localSearchResult = searchResult ?? result
     }
 
     func answer(
@@ -366,6 +428,18 @@ private actor ImmediateAskAnswering: AskAnswering {
     }
 
     func callCount() -> Int { count }
+
+    func search(
+        question: String,
+        scope: AskScopeSnapshot,
+        requestID: UUID,
+        limits: AskGenerationLimits
+    ) async throws -> AskService.Answer {
+        searchCount += 1
+        return try localSearchResult.get()
+    }
+
+    func searchCallCount() -> Int { searchCount }
 }
 
 private actor DeferredAskAnswering: AskAnswering {

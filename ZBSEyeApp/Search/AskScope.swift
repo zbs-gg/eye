@@ -8,6 +8,7 @@ enum AskScope: Sendable, Equatable {
     case day(Date)
     case moment(Date)
     case range(from: Date, to: Date)
+    case call(id: Int64, title: String?)
 
     /// Five minutes on either side keeps a selected moment useful without
     /// turning it into an implicit all-day search or a user-facing preference.
@@ -60,6 +61,13 @@ enum AskScope: Sendable, Equatable {
                 from: from,
                 to: to
             )
+        case .call:
+            return AskScopeSnapshot(
+                value: self,
+                revision: revision,
+                from: nil,
+                to: nil
+            )
         }
     }
 }
@@ -82,6 +90,20 @@ struct AskScopeSnapshot: Sendable, Equatable {
     var isAllHistory: Bool {
         if case .all = value { return true }
         return false
+    }
+
+    var callID: Int64? {
+        if case let .call(id, _) = value { return id }
+        return nil
+    }
+
+    static func forCall(id: Int64, title: String?, revision: UInt64 = 1) -> AskScopeSnapshot {
+        AskScopeSnapshot(
+            value: .call(id: id, title: title),
+            revision: revision,
+            from: nil,
+            to: nil
+        )
     }
 
     func searchFilters(limit: Int) -> SearchFilters {
@@ -108,6 +130,11 @@ struct AskScopeSnapshot: Sendable, Equatable {
             return String(localized: "Moment · \(cursor.formatted(date: .abbreviated, time: .shortened))")
         case .range(let from, let to):
             return String(localized: "Range · \(from.formatted(date: .abbreviated, time: .shortened)) – \(to.formatted(date: .abbreviated, time: .shortened))")
+        case .call(_, let title):
+            if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return title
+            }
+            return String(localized: "This call")
         }
     }
 }

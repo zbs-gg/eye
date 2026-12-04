@@ -124,6 +124,19 @@ struct AutomaticCallBannerState: Sendable, Equatable {
     }
 }
 
+/// Hiding the short "recording started" notice is presentation-only. Later lifecycle states
+/// remain visible because they either need a privacy decision or report whether the local save
+/// succeeded.
+enum AutomaticCallBannerPresentationVisibility {
+    static func isVisible(
+        state: AutomaticCallBannerState?,
+        dismissedStartedCallID: Int64?
+    ) -> Bool {
+        guard let state else { return false }
+        return state.phase != .started || state.callID != dismissedStartedCallID
+    }
+}
+
 struct AutomaticCallBannerPresentation: Sendable, Equatable {
     enum Tone: Sendable, Equatable {
         case positive

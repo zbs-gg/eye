@@ -2,6 +2,108 @@ import XCTest
 import GRDB
 
 final class CallDatabaseTests: XCTestCase {
+    @MainActor
+    func testStopDuringAsyncPlaybackPreparationCannotStartAudioLater() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let callID = try await makeEndedCorrectionCall(repository: repository)
+        let playback = CallPlaybackStore()
+        playback.play(callID: callID, source: .system, startSeconds: 0, endSeconds: 0.4,
+            service: CallEvidenceQueryService(database: store.database), mediaRoot: store.root)
+        XCTAssertTrue(playback.isPreparing)
+        playback.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(playback.isPreparing)
+        XCTAssertFalse(playback.isPlaying)
+        XCTAssertNil(playback.errorMessage, "A cancelled result must not even publish its missing-audio error")
+    }
+
+    func testSpeakerCorrectionsWaitUntilRetranscriptionFinishes() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let call = try await makeReadyCorrectionCall(repository: repository)
+        _ = try await makeInitialSpeakerRevision(repository: repository, callID: call.callID)
+        try await repository.reprocessFinalTranscript(callID: call.callID, nowMs: 4_000)
+        do {
+            _ = try await repository.renameSpeakerCluster(callID: call.callID, clusterKey: "system:S1",
+                displayName: "A protected name", nowMs: 4_001)
+            XCTFail("Do not accept a correction that the in-flight transcript would discard")
+        } catch {
+            XCTAssertEqual(error as? CallRepositoryError, .speakerCorrectionDuringTranscription(call.callID))
+        }
+        do {
+            try await repository.mergeSpeakerClusters(callID: call.callID, from: "system:S1", into: "system:S2", nowMs: 4_002)
+            XCTFail("Merges must wait for retranscription too")
+        } catch {
+            XCTAssertEqual(error as? CallRepositoryError, .speakerCorrectionDuringTranscription(call.callID))
+        }
+        _ = try await repository.claimNextTranscriptJob(nowMs: 4_003)
+        _ = try await repository.failTranscriptJob(jobID: call.jobID, errorCode: "fixture", retryable: false, nowMs: 4_004)
+        _ = try await repository.renameSpeakerCluster(callID: call.callID, clusterKey: "system:S1",
+            displayName: "A protected name", nowMs: 4_005)
+        let envelope = try await CallEvidenceQueryService(database: store.database).envelope(callID: call.callID)
+        XCTAssertEqual(envelope?.preferredSpeakerRevision?.speakers.first { $0.clusterKey == "system:S1" }?.label,
+                       "A protected name")
+    }
+
+    func testConversationSelectionPersistsByGenerationAndScopesReprocessing() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let service = CallEvidenceQueryService(database: store.database)
+        let call = try await repository.createCall(startedAtMs: 1_000, idempotencyKey: "conversation")
+        let id = try XCTUnwrap(call.id)
+        _ = try await repository.endCall(callID: id, idempotencyKey: "end", endedAtMs: 11_000)
+        let candidate = try await repository.claimNextTranscriptJob(nowMs: 11_001)
+        let job = try XCTUnwrap(candidate)
+        let jobID = try XCTUnwrap(job.id)
+        let original = try await repository.commitTranscriptJob(jobID: jobID,
+            segments: [.init(source: .system, startMs: 1_000, endMs: 10_000, text: "Original conversation")],
+            language: "en", engine: "fixture", modelRevision: "v1", degraded: false, nowMs: 11_100)
+        let selection = CallConversationSelection(startSeconds: 2, endSeconds: 8, source: .system)
+        try await repository.saveConversationSelection(callID: id, mediaGeneration: 0, selection: selection)
+        let saved = try await service.conversationSelection(callID: id)
+        XCTAssertEqual(saved, selection)
+        try await repository.reprocessFinalTranscript(callID: id, nowMs: 12_000)
+        let scoped = try await repository.transcriptJobEvidence(jobID: jobID)
+        XCTAssertEqual(scoped.job.logicalStartMs, 3_000)
+        XCTAssertEqual(scoped.job.logicalEndMs, 9_000)
+        XCTAssertEqual(scoped.job.conversationSource, "system")
+        let page = try await service.call(id: id)
+        XCTAssertEqual(page?.preferredRevision?.id, original.preferredRevisionID)
+        _ = try await repository.claimNextTranscriptJob(nowMs: 12_001)
+        _ = try await repository.failTranscriptJob(jobID: jobID, errorCode: "fixture", retryable: false, nowMs: 12_002)
+        let restored = try await repository.transcriptJobEvidence(jobID: jobID)
+        XCTAssertEqual(restored.job.logicalStartMs, 1_000)
+        XCTAssertEqual(restored.job.logicalEndMs, 11_000)
+        let restoredPage = try await service.call(id: id)
+        XCTAssertEqual(restoredPage?.segments.map(\.text), ["Original conversation"])
+        await XCTAssertThrowsAsync {
+            try await repository.saveConversationSelection(callID: id, mediaGeneration: 1, selection: selection)
+        }
+        try await store.database.pool.write { db in
+            try db.execute(sql: "UPDATE calls SET preferredRevisionId = NULL, preferredSpeakerRevisionId = NULL, mediaGeneration = 1 WHERE id = ?", arguments: [id])
+        }
+        let afterMutation = try await service.conversationSelection(callID: id)
+        XCTAssertEqual(afterMutation, .init())
+    }
+
+    func testSpeakerMergeCoalescesIntervalsAndUndoRestoresBothVoices() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let call = try await makeReadyCorrectionCall(repository: repository)
+        let original = try await makeInitialSpeakerRevision(repository: repository, callID: call.callID)
+        try await repository.mergeSpeakerClusters(callID: call.callID, from: "system:S1", into: "system:S2", nowMs: 3_000)
+        let service = CallEvidenceQueryService(database: store.database)
+        let merged = try await service.envelope(callID: call.callID)
+        XCTAssertEqual(merged?.preferredSpeakerRevision?.speakers.count, 2)
+        let target = try XCTUnwrap(merged?.preferredSpeakerRevision?.speakers.first { $0.clusterKey == "system:S2" })
+        XCTAssertEqual(target.intervals, [.init(source: .system, startMs: 100, endMs: 400)])
+        _ = try await repository.undoSpeakerCorrection(callID: call.callID, nowMs: 3_001)
+        let undone = try await service.envelope(callID: call.callID)
+        XCTAssertEqual(undone?.preferredSpeakerRevision?.speakers.count, 3)
+        XCTAssertEqual(undone?.preferredSpeakerRevision?.revisionId, "call-speaker-revision:\(original.id!)")
+    }
+
     func testV14RemovesMoreThanOneThousandProtectedDerivedRowsAndPreservesSources() async throws {
         let store = try CallDatabaseTestStore(runMigrations: false)
         try ZBSEyeDatabase.migrator.migrate(
@@ -215,9 +317,127 @@ final class CallDatabaseTests: XCTestCase {
             )
         }
         XCTAssertEqual(snapshot.appCount, 1)
-        XCTAssertEqual(snapshot.migrations.last, "v17_call_video")
-        XCTAssertTrue(ZBSEyeDatabase.knownMigrations.contains("v17_call_video"))
+        XCTAssertEqual(snapshot.migrations.last, "v19_call_speaker_profiles")
+        XCTAssertTrue(ZBSEyeDatabase.knownMigrations.contains("v19_call_speaker_profiles"))
         XCTAssertGreaterThanOrEqual(snapshot.triggerCount, 6)
+    }
+
+    func testSpeakerVoiceprintProfileAutoNamesNextCallAndRenameCallPersistsTitle() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let service = CallEvidenceQueryService(database: store.database)
+
+        try await repository.saveSelfSpeakerName("Никита", nowMs: 500)
+
+        let firstCall = try await makeReadyCorrectionCall(repository: repository)
+        let romaVector = [Float]([1, 0] + Array(repeating: Float(0), count: 62))
+        let romaBlob = try XCTUnwrap(SpeakerEmbeddingCodec.encode(romaVector))
+        let pending1 = try await repository.beginInitialSpeakerRevision(
+            callID: firstCall.callID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: firstCall.revisionID,
+            engine: "FluidAudio",
+            modelRevision: "test",
+            nowMs: 3_100
+        )
+        _ = try await repository.completeInitialSpeakerRevision(
+            revisionID: try XCTUnwrap(pending1.id),
+            callID: firstCall.callID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: firstCall.revisionID,
+            clusters: [
+                CallSpeakerClusterDraft(
+                    clusterKey: "me:S1",
+                    displayName: nil,
+                    namingProvenance: .anonymous,
+                    intervals: [.init(source: .me, startMs: 1_000, endMs: 1_500)]
+                ),
+                CallSpeakerClusterDraft(
+                    clusterKey: "system:S1",
+                    displayName: nil,
+                    namingProvenance: .anonymous,
+                    intervals: [.init(source: .system, startMs: 1_500, endMs: 2_000)],
+                    embeddingBlob: romaBlob
+                ),
+            ],
+            nowMs: 3_200
+        )
+
+        let firstEnvelope = try await service.envelope(callID: firstCall.callID)
+        XCTAssertEqual(
+            firstEnvelope?.preferredSpeakerRevision?.speakers.first { $0.clusterKey == "me:S1" }?.label,
+            "Никита"
+        )
+
+        try await repository.assignSpeakerNameInCall(
+            callID: firstCall.callID,
+            clusterKey: "system:S1",
+            displayName: "Рома",
+            nowMs: 3_300
+        )
+        try await repository.renameCall(
+            callID: firstCall.callID,
+            title: "Свобода team <> Build Vision Sync",
+            nowMs: 3_400
+        )
+
+        let directory = try await service.knownSpeakers()
+        XCTAssertEqual(directory.selfName, "Никита")
+        XCTAssertTrue(directory.speakers.contains { $0.displayName == "Рома" && $0.hasVoiceprint })
+
+        let list = try await service.listCalls(query: "Рома", limit: 10)
+        XCTAssertEqual(list.calls.first?.title, "Свобода team <> Build Vision Sync")
+        XCTAssertEqual(list.calls.first?.participants, ["Никита", "Рома"])
+
+        // Second call: similar voice embedding on system:S1 auto-matches "Рома" immediately!
+        let secondCall = try await repository.createCall(startedAtMs: 10_000, idempotencyKey: "second-call")
+        let secondCallID = try XCTUnwrap(secondCall.id)
+        _ = try await repository.endCall(
+            callID: secondCallID,
+            idempotencyKey: "second-call-end",
+            endedAtMs: 14_000
+        )
+        let claimed2 = try await repository.claimNextTranscriptJob(nowMs: 14_020)
+        let secondJobID = try XCTUnwrap(claimed2?.id)
+        let commit2 = try await repository.commitTranscriptJob(
+            jobID: secondJobID,
+            segments: [.init(source: .system, startMs: 10_500, endMs: 12_000, text: "Привет, ребят")],
+            language: "ru",
+            engine: "whisper.cpp",
+            modelRevision: "test",
+            degraded: false,
+            nowMs: 14_030
+        )
+        let closeRomaBlob = try XCTUnwrap(
+            SpeakerEmbeddingCodec.encode([Float]([0.98, 0.15] + Array(repeating: Float(0), count: 62)))
+        )
+        let pending2 = try await repository.beginInitialSpeakerRevision(
+            callID: secondCallID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: commit2.preferredRevisionID,
+            engine: "FluidAudio",
+            modelRevision: "test",
+            nowMs: 14_100
+        )
+        _ = try await repository.completeInitialSpeakerRevision(
+            revisionID: try XCTUnwrap(pending2.id),
+            callID: secondCallID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: commit2.preferredRevisionID,
+            clusters: [
+                CallSpeakerClusterDraft(
+                    clusterKey: "system:S1",
+                    displayName: nil,
+                    namingProvenance: .anonymous,
+                    intervals: [.init(source: .system, startMs: 10_500, endMs: 12_000)],
+                    embeddingBlob: closeRomaBlob
+                ),
+            ],
+            nowMs: 14_200
+        )
+
+        let secondEnvelope = try await service.envelope(callID: secondCallID)
+        XCTAssertEqual(secondEnvelope?.preferredSpeakerRevision?.speakers.map(\.label), ["Рома"])
     }
 
     func testAutomaticCallContextEnrichmentOnlyFillsMissingTrustedEvidence() async throws {
@@ -1020,6 +1240,186 @@ final class CallDatabaseTests: XCTestCase {
         XCTAssertEqual(counts.finalJobs, 1)
         XCTAssertEqual(counts.endedAt, 12_000)
     }
+
+    func testFinalTranscriptReprocessKeepsOldEvidenceUntilAtomicReplacement() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let fixture = try await makeReadyCorrectionCall(repository: repository)
+        _ = try await makeInitialSpeakerRevision(
+            repository: repository,
+            callID: fixture.callID
+        )
+
+        try await repository.reprocessFinalTranscript(callID: fixture.callID, nowMs: 4_000)
+
+        let pending = try await store.database.pool.read { db in
+            (
+                preferred: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT preferredRevisionId FROM calls WHERE id = ?",
+                    arguments: [fixture.callID]
+                ),
+                jobState: try String.fetchOne(
+                    db,
+                    sql: "SELECT state FROM call_transcript_jobs WHERE id = ?",
+                    arguments: [fixture.jobID]
+                ),
+                sourceJobID: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT jobId FROM call_transcript_revisions WHERE id = ?",
+                    arguments: [fixture.revisionID]
+                ),
+                sourceKey: try String.fetchOne(
+                    db,
+                    sql: "SELECT projectionKey FROM call_transcript_revisions WHERE id = ?",
+                    arguments: [fixture.revisionID]
+                ),
+                speakers: try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM call_speaker_revisions WHERE callId = ?",
+                    arguments: [fixture.callID]
+                ) ?? -1
+            )
+        }
+        XCTAssertEqual(pending.preferred, fixture.revisionID)
+        XCTAssertEqual(pending.jobState, CallTranscriptJobState.pending.rawValue)
+        XCTAssertNil(pending.sourceJobID)
+        XCTAssertTrue(pending.sourceKey?.hasPrefix("reprocess-source:v1:") == true)
+        XCTAssertEqual(pending.speakers, 1)
+        let pendingIsActive = await repository.finalTranscriptReprocessIsActive(
+            callID: fixture.callID
+        )
+        XCTAssertTrue(pendingIsActive)
+
+        let claimedCandidate = try await repository.claimNextTranscriptJob(nowMs: 4_100)
+        let claimed = try XCTUnwrap(claimedCandidate)
+        let replacement = try await repository.commitTranscriptJob(
+            jobID: try XCTUnwrap(claimed.id),
+            segments: [
+                .init(source: .me, startMs: 110, endMs: 180, text: "First turn"),
+                .init(source: .system, startMs: 190, endMs: 260, text: "Second turn"),
+            ],
+            language: "en",
+            engine: "fixture",
+            modelRevision: "timestamped-v2",
+            degraded: false,
+            nowMs: 4_200
+        )
+
+        let replaced = try await store.database.pool.read { db in
+            (
+                preferred: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT preferredRevisionId FROM calls WHERE id = ?",
+                    arguments: [fixture.callID]
+                ),
+                revisions: try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM call_transcript_revisions WHERE callId = ?",
+                    arguments: [fixture.callID]
+                ) ?? -1,
+                speakers: try Int.fetchOne(
+                    db,
+                    sql: "SELECT COUNT(*) FROM call_speaker_revisions WHERE callId = ?",
+                    arguments: [fixture.callID]
+                ) ?? -1
+            )
+        }
+        XCTAssertEqual(replaced.preferred, replacement.preferredRevisionID)
+        XCTAssertNotEqual(replaced.preferred, fixture.revisionID)
+        XCTAssertEqual(replaced.revisions, 2, "The old transcript remains recoverable history")
+        XCTAssertEqual(replaced.speakers, 0, "Speaker timing must be regenerated for new turns")
+        let replacementIsActive = await repository.finalTranscriptReprocessIsActive(
+            callID: fixture.callID
+        )
+        XCTAssertFalse(replacementIsActive)
+    }
+
+    func testFinalTranscriptReprocessRestoresOldRevisionAfterTerminalFailure() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let fixture = try await makeReadyCorrectionCall(repository: repository)
+        let speaker = try await makeInitialSpeakerRevision(
+            repository: repository,
+            callID: fixture.callID
+        )
+
+        try await repository.reprocessFinalTranscript(callID: fixture.callID, nowMs: 4_000)
+        let claimedCandidate = try await repository.claimNextTranscriptJob(nowMs: 4_100)
+        let claimed = try XCTUnwrap(claimedCandidate)
+        let restoredState = try await repository.failTranscriptJob(
+            jobID: try XCTUnwrap(claimed.id),
+            errorCode: "fixture_failure",
+            retryable: false,
+            nowMs: 4_200
+        )
+
+        let restored = try await store.database.pool.read { db in
+            (
+                callState: try String.fetchOne(
+                    db,
+                    sql: "SELECT state FROM calls WHERE id = ?",
+                    arguments: [fixture.callID]
+                ),
+                preferred: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT preferredRevisionId FROM calls WHERE id = ?",
+                    arguments: [fixture.callID]
+                ),
+                preferredSpeaker: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT preferredSpeakerRevisionId FROM calls WHERE id = ?",
+                    arguments: [fixture.callID]
+                ),
+                sourceJobID: try Int64.fetchOne(
+                    db,
+                    sql: "SELECT jobId FROM call_transcript_revisions WHERE id = ?",
+                    arguments: [fixture.revisionID]
+                ),
+                sourceKey: try String.fetchOne(
+                    db,
+                    sql: "SELECT projectionKey FROM call_transcript_revisions WHERE id = ?",
+                    arguments: [fixture.revisionID]
+                )
+            )
+        }
+        XCTAssertEqual(restoredState, .ready)
+        XCTAssertEqual(restored.callState, CallLifecycleState.ready.rawValue)
+        XCTAssertEqual(restored.preferred, fixture.revisionID)
+        XCTAssertEqual(restored.preferredSpeaker, speaker.id)
+        XCTAssertEqual(restored.sourceJobID, fixture.jobID)
+        XCTAssertNil(restored.sourceKey)
+        let restoredIsActive = await repository.finalTranscriptReprocessIsActive(
+            callID: fixture.callID
+        )
+        XCTAssertFalse(restoredIsActive)
+    }
+
+    func testFinalTranscriptReprocessRefusesToDiscardManualSpeakerEdits() async throws {
+        let store = try CallDatabaseTestStore()
+        let repository = CallRepository(database: store.database)
+        let fixture = try await makeReadyCorrectionCall(repository: repository)
+        _ = try await makeInitialSpeakerRevision(
+            repository: repository,
+            callID: fixture.callID
+        )
+        _ = try await repository.renameSpeakerCluster(
+            callID: fixture.callID,
+            clusterKey: "system:S1",
+            displayName: "Olga",
+            nowMs: 3_500
+        )
+
+        do {
+            try await repository.reprocessFinalTranscript(callID: fixture.callID, nowMs: 4_000)
+            XCTFail("Expected speaker-edit protection")
+        } catch let error as CallRepositoryError {
+            XCTAssertEqual(
+                error,
+                .transcriptReprocessWouldDiscardSpeakerEdits(fixture.callID)
+            )
+        }
+    }
 }
 
 private struct SpeakerIntervalProjection: Equatable {
@@ -1047,6 +1447,27 @@ private func makeEndedCorrectionCall(repository: CallRepository) async throws ->
         endedAtMs: 500
     )
     return callID
+}
+
+private func makeReadyCorrectionCall(
+    repository: CallRepository
+) async throws -> (callID: Int64, jobID: Int64, revisionID: Int64) {
+    let callID = try await makeEndedCorrectionCall(repository: repository)
+    let claimedCandidate = try await repository.claimNextTranscriptJob(nowMs: 600)
+    let claimed = try XCTUnwrap(claimedCandidate)
+    let jobID = try XCTUnwrap(claimed.id)
+    let committed = try await repository.commitTranscriptJob(
+        jobID: jobID,
+        segments: [
+            .init(source: .me, startMs: 100, endMs: 400, text: "old minute block"),
+        ],
+        language: "en",
+        engine: "fixture",
+        modelRevision: "untimestamped-v1",
+        degraded: false,
+        nowMs: 700
+    )
+    return (callID, jobID, committed.preferredRevisionID)
 }
 
 private func makeInitialSpeakerRevision(

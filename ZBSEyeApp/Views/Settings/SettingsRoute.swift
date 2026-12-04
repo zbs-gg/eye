@@ -1,6 +1,7 @@
 import Foundation
 
 enum SettingsRoute: String, CaseIterable, Identifiable, Sendable {
+    case recordingPrivacy
     case permissions
     case ai
     case dataStorage
@@ -11,6 +12,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .recordingPrivacy: String(localized: "Recording & privacy")
         case .permissions: String(localized: "Permissions")
         case .ai: String(localized: "AI")
         case .dataStorage: String(localized: "Data Storage")
@@ -21,6 +23,7 @@ enum SettingsRoute: String, CaseIterable, Identifiable, Sendable {
 
     var systemImage: String {
         switch self {
+        case .recordingPrivacy: "record.circle"
         case .permissions: "hand.raised"
         case .ai: "sparkles"
         case .dataStorage: "internaldrive"

@@ -70,7 +70,9 @@ The new speaker layer extends rather than replaces source provenance: `me` and `
 - R1. Eye must create a Call Envelope automatically when multiple local signals indicate that a real call has started.
 - R2. A calendar event, generic microphone use, or system audio alone must never be sufficient to create a persisted call.
 - R3. Native and browser-based call surfaces are coverage requirements of one detection system rather than separate product integrations.
-- R4. Automatic start must produce a lightweight notification with an immediate `Not a call` action.
+- R4. Automatic start must produce a lightweight, dismissible notification with an immediate `Not a call`
+  action. Dismissal and the eight-second timeout hide only the started notice; recording continues and later
+  end/save/failure states remain visible.
 - R5. `Not a call` must stop the automatic Call Envelope and remove evidence created only by that false detection.
 - R6. Manual Start, Bookmark, and End controls must remain available regardless of detector support.
 - R7. When strong end signals persist for an automatically owned Call Envelope, Eye must wait 30 seconds and then finish it automatically; manual and claimed envelopes require Manual End.
@@ -107,7 +109,8 @@ stateDiagram-v2
 - R17. When naming evidence is absent or ambiguous, Eye must show a stable anonymous label rather than guess.
 - R18. Speaker clustering and voice features must be discarded as cross-call identity evidence after processing; no persistent voiceprint may be created.
 - R19. Clicking a speaker label must rename that entire cluster within the current call.
-- R20. Selecting a transcript or speaker-lane interval must allow reassignment of only that interval to an existing or newly named per-call speaker.
+- R20. Each transcript passage must expose its speaker in place and allow reassignment of only that passage to
+  an existing or newly named per-call speaker. Whole-cluster rename remains a separate action in the same menu.
 - R21. Speaker annotation changes must be revisioned, immediately reflected in transcript and lane colors, and undoable.
 
 **Calls library and detail**
@@ -115,7 +118,8 @@ stateDiagram-v2
 - R22. `Calls` must be a primary product surface alongside `Timeline` and `Ask`.
 - R23. `Calls` must list recorded calls by title, known participants, source application, date, duration, processing health, and Bookmark presence when those fields are available.
 - R24. The library must search calls by title, participant, transcript text, date range, and source application.
-- R25. Opening a library row must show one call-detail surface containing playback, transcript, synchronized speaker lanes, Bookmarks, Trim, processing state, and a link to the corresponding Timeline interval.
+- R25. Opening a library row must show one call-detail surface containing playback, a timestamped transcript
+  with inline speaker correction, Bookmarks, Trim, processing state, and a link to the corresponding Timeline interval.
 - R26. The same Call Envelope must back the Timeline marker, Calls row, call detail, search result, REST response, MCP response, export, and webhook subject.
 
 ```mermaid
@@ -125,8 +129,8 @@ flowchart TB
   App --> Ask["Ask: query memory"]
   Calls --> Search["Search and call list"]
   Search --> Detail["Call detail"]
-  Detail --> Player["Player and speaker lanes"]
-  Detail --> Transcript["Transcript and speaker correction"]
+  Detail --> Player["Player and source tracks"]
+  Detail --> Transcript["Timestamped transcript + inline speakers"]
   Detail --> Edits["Bookmarks and Trim"]
   Detail --> Moment["Open matching Timeline interval"]
 ```
@@ -526,7 +530,13 @@ flowchart LR
 - **Requirements:** R19-R21, R25, R27-R30, R33; KTD6, KTD8, KTD9.
 - **Dependencies:** U1, U4, U5.
 - **Files:** `ZBSEyeApp/Views/Calls/CallDetailView.swift`, new player/lane/correction views under `ZBSEyeApp/Views/Calls/`, new `ZBSEyeApp/State/CallDetailStore.swift`, `ZBSEyeApp/Calls/CallEvidenceDeletionService.swift`, `ZBSEyeApp/Calls/CallMediaMutationJournal.swift`, `ZBSEyeApp/Automations/ExportService.swift`, call redaction/presentation/UI-state tests.
-- **Approach:** Use one vertical composition: compact title/status header; sticky playback with speaker lanes and Bookmark ticks; synchronized transcript; then contextual speaker and Trim actions that appear only after a label or time range is selected. Processing failures stay inline with the affected section; add no permanent tabs, sidebar, notes, or document panel. Assemble retained chunks for synchronized playback, support whole-cluster rename and interval reassignment as separate actions, and create revision Undo. Range selection reuses exact physical redaction with permanent confirmation, then shows reprocessing until current-generation transcript and speaker authorities return.
+- **Approach:** Use one vertical composition: compact title/status header; source playback and Bookmark ticks;
+  then a timestamped transcript where each passage owns its speaker menu. Processing failures stay inline with
+  the affected section; add no permanent tabs, sidebar, notes, or document panel. Whole-cluster rename and
+  passage reassignment are separate actions in that menu, and correction revisions retain Undo. The transcript
+  engine's native utterance timestamps define passages; old one-minute results get an explicit crash-safe
+  reprocessing action. Range selection reuses exact physical redaction with permanent confirmation, then shows
+  reprocessing until current-generation transcript and speaker authorities return.
 - **Patterns:** Existing audio-window assembler, journaled media mutation, immutable preferred revisions, cancellation-safe observable store, explicit destructive confirmation.
 - **Test scenarios:** Play/pause/seek stays synchronized with transcript and lanes; opening Timeline returns to the matching interval; cluster rename changes all and only its intervals; interval reassignment changes only the selection; Undo restores the previous preferred revision; head/tail/interior Trim removes selected audio/text/speaker/bookmark/search/API evidence; Trim crash recovery resolves staged/reference-swapped states; unavailable audio shows an honest gap rather than a playable control; keyboard and VoiceOver can operate transport, Bookmark, speaker reassignment, range selection, and permanent confirmation without lane dragging.
 - **Verification:** Existing redaction suite remains green, new speaker-correction tests pass, and live dogfood covers the Krisp-inspired actions without notes, summaries, contacts, or sharing UI.

@@ -40,11 +40,26 @@ final class AudioSettingsStoreTests: XCTestCase {
         var changes: [CallRecordingMode] = []
         store.onCallRecordingModeChanged = { changes.append($0) }
 
-        store.callRecordingMode = .audioVideo
-        store.callRecordingMode = .audioVideo
+        store.callRecordingMode = .off
+        store.callRecordingMode = .off
 
-        XCTAssertEqual(changes, [.audioVideo])
-        XCTAssertEqual(makeStore(defaults: defaults).callRecordingMode, .audioVideo)
+        XCTAssertEqual(changes, [.off])
+        XCTAssertEqual(makeStore(defaults: defaults).callRecordingMode, .off)
+    }
+
+    func testPersistedOrRequestedAudioVideoCoercesToAudioWhileLocalVideoIsDisabled() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(CallRecordingMode.audioVideo.rawValue, forKey: "zbseye.calls.recordingMode")
+
+        let store = makeStore(defaults: defaults)
+        XCTAssertEqual(store.callRecordingMode, .audio)
+        XCTAssertEqual(defaults.string(forKey: "zbseye.calls.recordingMode"), "audio")
+
+        store.callRecordingMode = .off
+        store.callRecordingMode = .audioVideo
+        XCTAssertEqual(store.callRecordingMode, .audio)
+        XCTAssertEqual(CallRecordingMode.availableLocalModes, [.off, .audio])
     }
 
     func testMicInUseKeepsMeetingsOnlyRawValueForCompatibility() {

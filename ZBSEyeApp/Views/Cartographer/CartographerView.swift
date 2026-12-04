@@ -88,7 +88,7 @@ private struct CartographerBody: View {
                     .foregroundStyle(.orange).font(.headline)
                 Text("Add AI only when you want generated insights. Local activity and Timeline keep working without it.")
                     .foregroundStyle(.secondary)
-                Button("Add AI") { env.aiSetup.present(origin: .settings) }
+                Button("Choose a model") { env.aiSetup.present(origin: .settings) }
                     .buttonStyle(.borderedProminent)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

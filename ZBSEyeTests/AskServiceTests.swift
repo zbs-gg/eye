@@ -177,6 +177,30 @@ final class AskServiceTests: XCTestCase {
         }
     }
 
+    func testLocalSearchReturnsClosestApplicationAndSourcesWithoutProviderDispatch() async throws {
+        let retrieval = StubAskRetrieval(evidence: [
+            evidence(id: 11, text: "UX audit discussion"),
+            evidence(id: 22, kind: .audio, text: "We discussed the UX audit"),
+        ])
+        let router = StubAskRouter(result: .failure(.adapterUnavailable))
+        let service = AskService(retrieval: retrieval, router: router)
+
+        let answer = try await service.search(
+            question: "В какой программе я обсуждал UX-аудит?",
+            scope: .allHistory,
+            requestID: UUID()
+        )
+
+        XCTAssertTrue(answer.text.contains("Test App"))
+        XCTAssertTrue(answer.text.contains("[1]"))
+        XCTAssertEqual(answer.sources.map(\.id), [11, 22])
+        XCTAssertNil(answer.provenance)
+        let retrievalCalls = await retrieval.callCount()
+        let dispatches = await router.callCount()
+        XCTAssertEqual(retrievalCalls, 1)
+        XCTAssertEqual(dispatches, 0)
+    }
+
     func testBoundedScopeReachesRetrievalAsOneFrozenSnapshot() async throws {
         let scope = AskScope.range(
             from: Date(timeIntervalSince1970: 1_000),

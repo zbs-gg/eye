@@ -1,6 +1,7 @@
 import Foundation
 import CoreAudio
 import AudioToolbox
+import CEyeAudio
 
 struct SystemAudioCaptureStartCancelled: Error, Sendable, Equatable {
     let teardownOutcome: SystemAudioCaptureTeardownOutcome
@@ -10,8 +11,7 @@ struct SystemAudioCaptureStartCancelled: Error, Sendable, Equatable {
 /// ScreenCaptureKit audio capture, this path owns no display or video stream,
 /// so a Call cannot make native screenshots wait for Eye's hidden screen leg.
 ///
-/// @unchecked Sendable: Core Audio invokes the IO block on `sampleQueue`.
-/// Session admission and publisher state are protected by their own locks;
+/// Hardware IO executes only the C ring producer. Delivery owns Swift work;
 /// lifecycle fields remain isolated to MainActor.
 final class SystemAudioCaptureEngine: @unchecked Sendable {
     private let config: AudioConfig
@@ -26,10 +26,6 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     private var nextIngressSequence: Int64 = 0
     private var lastAcceptedIngressSequence: Int64?
     private var completedGaps: [AudioIngressGap] = []
-    private let sampleQueue = DispatchQueue(
-        label: "com.zbseye.systemaudio.coreaudio-tap",
-        qos: .userInitiated
-    )
 
     /// The aggregate device or tap became unavailable mid-run. The feed is
     /// closed and AudioCoordinator may rebuild the complete tap session.
@@ -75,15 +71,8 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
                 throw SystemAudioCaptureStartInvalidated()
             }
 
-            let session = try SystemAudioTapSession.create(
-                sampleQueue: sampleQueue,
-                receiveAudio: { [weak self] session, inputData, inputTime in
-                    self?.receiveAudio(
-                        session: session,
-                        inputData: inputData,
-                        inputTime: inputTime
-                    )
-                },
+            let session = try await SystemAudioTapSession.create(
+                publisher: sink.publisher,
                 becameUnavailable: { [weak self] session in
                     DispatchQueue.main.async {
                         self?.sessionBecameUnavailable(session)
@@ -100,7 +89,7 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
             }
 
             do {
-                try session.start()
+                try await session.start()
             } catch {
                 sink.publisher.finish()
                 let teardown = await retainAndStopRejectedStart(
@@ -143,6 +132,7 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     @discardableResult
     func stop() -> Task<SystemAudioCaptureTeardownOutcome, Never>? {
         running = false
+        session?.closeDelivery()
         if let sink = frameAdmission.close() {
             archive(sink)
             sink.publisher.finish()
@@ -165,45 +155,6 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
             )
         }
         return await lifecycle.drain()
-    }
-
-    private func receiveAudio(
-        session: SystemAudioTapSession,
-        inputData: UnsafePointer<AudioBufferList>,
-        inputTime: UnsafePointer<AudioTimeStamp>
-    ) {
-        guard let sink = frameAdmission.sink(for: session),
-              let payload = SystemAudioTapPCM.decode(
-                inputData: inputData,
-                format: session.format
-              ) else { return }
-        session.observeDecodedBuffer(peak: payload.peak, rms: payload.rms)
-
-        let timestamp = inputTime.pointee
-        let hasHostTime = timestamp.mFlags.contains(.hostTimeValid)
-        let callbackHostTime = AudioGetCurrentHostTime()
-        let sourceHostTime = hasHostTime ? timestamp.mHostTime : callbackHostTime
-        let normalizedHostTimeNs = sink.normalizedHostTimeNs(
-            Int64(AudioConvertHostTimeToNanos(sourceHostTime))
-        )
-        let callbackHostTimeNs = Int64(
-            AudioConvertHostTimeToNanos(callbackHostTime)
-        )
-        let hasSampleTime = timestamp.mFlags.contains(.sampleTimeValid)
-
-        _ = sink.publisher.yield(
-            samples: payload.samples,
-            rms: payload.rms,
-            captureSampleRate: session.format.mSampleRate,
-            sourceSampleTime: hasSampleTime ? Int64(timestamp.mSampleTime) : nil,
-            normalizedHostTimeNs: normalizedHostTimeNs,
-            capturedAt: AudioHostClockWallMapper.date(
-                for: normalizedHostTimeNs,
-                callbackHostTimeNs: callbackHostTimeNs,
-                callbackWallDate: Date()
-            ),
-            provenance: hasHostTime ? .coreAudioTap : .callbackFallback
-        )
     }
 
     @MainActor
@@ -266,11 +217,6 @@ private enum SystemAudioTapError: LocalizedError {
 /// Owns every Core Audio object created for one system-audio generation.
 /// Object IDs are app-owned and never discovered or swept globally.
 private final class SystemAudioTapSession: @unchecked Sendable {
-    typealias ReceiveAudio = @Sendable (
-        SystemAudioTapSession,
-        UnsafePointer<AudioBufferList>,
-        UnsafePointer<AudioTimeStamp>
-    ) -> Void
     typealias BecameUnavailable = @Sendable (SystemAudioTapSession) -> Void
 
     let format: AudioStreamBasicDescription
@@ -278,30 +224,42 @@ private final class SystemAudioTapSession: @unchecked Sendable {
     private let aggregateDeviceID: AudioObjectID
     private let ioProcID: AudioDeviceIOProcID
     private let becameUnavailable: BecameUnavailable
-    private let stateLock = NSLock()
-    private var started = false
-    private var destroyed = false
-    private var observedCallbackCount: UInt64 = 0
-    private var observedPeak: Float = 0
-    private var observedRMS: Float = 0
+    private let delivery: RealtimeAudioIngress
+    private var callbackLease: Unmanaged<RealtimeAudioIngress>?
+    private var teardown = AudioResourceTeardown()
+
 
     private init(
         tapID: AudioObjectID,
         aggregateDeviceID: AudioObjectID,
         ioProcID: AudioDeviceIOProcID,
         format: AudioStreamBasicDescription,
+        delivery: RealtimeAudioIngress,
         becameUnavailable: @escaping BecameUnavailable
     ) {
         self.tapID = tapID
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.format = format
+        self.delivery = delivery
+        callbackLease = .passRetained(delivery)
         self.becameUnavailable = becameUnavailable
     }
 
-    static func create(
-        sampleQueue: DispatchQueue,
-        receiveAudio: @escaping ReceiveAudio,
+    private static let controlQueue = DispatchQueue(label: "gg.zbs.eye.system-audio-control", qos: .userInitiated)
+
+    static func create(publisher: AudioIngressPublisher,
+                       becameUnavailable: @escaping BecameUnavailable) async throws -> SystemAudioTapSession {
+        try await withCheckedThrowingContinuation { continuation in
+            controlQueue.async {
+                do { continuation.resume(returning: try createSynchronously(publisher: publisher, becameUnavailable: becameUnavailable)) }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private static func createSynchronously(
+        publisher: AudioIngressPublisher,
         becameUnavailable: @escaping BecameUnavailable
     ) throws -> SystemAudioTapSession {
         // Do not exclude Eye's process here. On macOS 26.1 a global tap that
@@ -311,9 +269,14 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         // active. Eye does not play media while a Call owns audio, so an empty
         // exclusion list preserves the authoritative system track without a
         // normal Call feedback path.
-        let tapDescription = CATapDescription(
-            stereoGlobalTapButExcludeProcesses: []
-        )
+        let tapDescription: CATapDescription
+        if let outputUID = UserDefaults.standard.string(forKey: "zbseye.audio.outputDeviceUID") {
+            // Capture the calling app's virtual speaker before its relay plays
+            // the mix on physical headphones. Never count both relay legs.
+            tapDescription = CATapDescription(excludingProcesses: [], deviceUID: outputUID, stream: 0)
+        } else {
+            tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        }
         tapDescription.name = "ZBS Eye System Audio"
         tapDescription.isPrivate = true
 
@@ -355,16 +318,10 @@ private final class SystemAudioTapSession: @unchecked Sendable {
                 throw SystemAudioTapError.unsupportedFormat(format)
             }
 
-            let sessionBox = SystemAudioTapSessionBox()
+            let delivery = try RealtimeAudioIngress(publisher: publisher,
+                sampleRate: format.mSampleRate, provenance: .coreAudioTap)
             try check(
-                AudioDeviceCreateIOProcIDWithBlock(
-                    &ioProcID,
-                    aggregateDeviceID,
-                    sampleQueue
-                ) { _, inputData, inputTime, _, _ in
-                    guard let session = sessionBox.value() else { return }
-                    receiveAudio(session, inputData, inputTime)
-                },
+                EyeAudioSystemRegisterIO(aggregateDeviceID, delivery.ring, &ioProcID),
                 "Create system-audio IO callback"
             )
             guard let ioProcID else {
@@ -379,9 +336,9 @@ private final class SystemAudioTapSession: @unchecked Sendable {
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: ioProcID,
                 format: format,
+                delivery: delivery,
                 becameUnavailable: becameUnavailable
             )
-            sessionBox.set(session)
             session.installDeviceAliveListener()
             return session
         } catch {
@@ -398,62 +355,47 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         }
     }
 
-    func start() throws {
+    func start() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            Self.controlQueue.async {
+                do { try self.startSynchronously(); continuation.resume() }
+                catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    private func startSynchronously() throws {
         try Self.check(
             AudioDeviceStart(aggregateDeviceID, ioProcID),
             "Start system-audio tap"
         )
-        stateLock.withLock { started = true }
+        delivery.start { [weak self] in
+            guard let self else { return }
+            becameUnavailable(self)
+        }
     }
+
+    func closeDelivery() { delivery.finish() }
 
     func stopAndDestroy() async -> SystemAudioCaptureTeardownOutcome {
-        let shouldDestroy = stateLock.withLock { () -> Bool in
-            guard !destroyed else { return false }
-            destroyed = true
-            return true
+        await withCheckedContinuation { continuation in
+            Self.controlQueue.async { continuation.resume(returning: self.stopAndDestroySynchronously()) }
         }
-        guard shouldDestroy else { return .notNeeded }
-
-        removeDeviceAliveListener()
-        let observation = stateLock.withLock {
-            (observedCallbackCount, observedPeak, observedRMS)
-        }
-        Log.audio.info(
-            "system_audio_tap_summary callbacks=\(observation.0, privacy: .public) decoded_peak=\(observation.1, privacy: .public) decoded_rms=\(observation.2, privacy: .public)"
-        )
-        var failures: [String] = []
-        if stateLock.withLock({ started }) {
-            let status = AudioDeviceStop(aggregateDeviceID, ioProcID)
-            if status != noErr && status != kAudioHardwareBadObjectError {
-                failures.append("stop=\(status)")
-            }
-        }
-        let destroyIO = AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID)
-        if destroyIO != noErr && destroyIO != kAudioHardwareBadObjectError {
-            failures.append("io=\(destroyIO)")
-        }
-        let destroyAggregate = AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
-        if destroyAggregate != noErr && destroyAggregate != kAudioHardwareBadObjectError {
-            failures.append("aggregate=\(destroyAggregate)")
-        }
-        let destroyTap = AudioHardwareDestroyProcessTap(tapID)
-        if destroyTap != noErr && destroyTap != kAudioHardwareBadObjectError {
-            failures.append("tap=\(destroyTap)")
-        }
-
-        guard failures.isEmpty else {
-            Log.audio.error("system_audio_tap_stop_failed")
-            return .failed(failures.joined(separator: ","))
-        }
-        return .stopped
     }
 
-    func observeDecodedBuffer(peak: Float, rms: Float) {
-        stateLock.withLock {
-            observedCallbackCount &+= 1
-            observedPeak = max(observedPeak, peak)
-            observedRMS = max(observedRMS, rms)
+    private func stopAndDestroySynchronously() -> SystemAudioCaptureTeardownOutcome {
+        closeDelivery()
+        removeDeviceAliveListener()
+        let result = teardown.run(
+            stop: { AudioDeviceStop(aggregateDeviceID, ioProcID) },
+            destroyIO: { AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID) },
+            destroyAggregate: { AudioHardwareDestroyAggregateDevice(aggregateDeviceID) },
+            destroyTap: { AudioHardwareDestroyProcessTap(tapID) }
+        )
+        if teardown.ioReleased {
+            callbackLease?.release(); callbackLease = nil
         }
+        return result
     }
 
     private func installDeviceAliveListener() {
@@ -610,19 +552,6 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         guard status == noErr else {
             throw SystemAudioTapError.operation(operation, status)
         }
-    }
-}
-
-private final class SystemAudioTapSessionBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var session: SystemAudioTapSession?
-
-    func set(_ session: SystemAudioTapSession) {
-        lock.withLock { self.session = session }
-    }
-
-    func value() -> SystemAudioTapSession? {
-        lock.withLock { session }
     }
 }
 

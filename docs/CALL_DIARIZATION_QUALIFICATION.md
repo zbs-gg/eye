@@ -1,6 +1,6 @@
 # Local speaker diarization qualification
 
-ZBS Eye can add anonymous, per-call speaker lanes after the Preferred Final Transcript is ready. The
+ZBS Eye can add anonymous, per-call speaker assignments after the Preferred Final Transcript is ready. The
 backend is optional, is not installed by default, runs offline in a same-signed helper process, and never
 persists voiceprints or acoustic embeddings. Missing assets leave the call usable with its original
 `me` / `system` source labels.
@@ -41,9 +41,10 @@ its parent to FluidAudio, which logs that the local model was found without down
 This qualifies the pinned runtime, offline directory layout, model integrity path, bounded helper schema,
 hour-long processing time, peak process memory, and a basic two-speaker count proxy. It does **not** prove
 production accuracy for overlapping speech, shared-room microphones, accents, noisy calls, or arbitrary
-speaker counts. Those cases remain correctable in Call Detail: unknown voices stay `Speaker N`, a whole
-cluster can be renamed for that call, and a mistaken interval can be reassigned without creating a
-cross-call identity.
+speaker counts. Those cases remain correctable in Call Detail: unknown voices stay `Speaker N`, the speaker
+menu sits beside the affected transcript passage, a whole cluster can be renamed for that call, and that
+passage can be reassigned without creating a cross-call identity. The transcript worker requests native
+utterance timestamps; its one-minute inference batches are not presented as speaker turns.
 
 The idle detector does not load these assets. The helper result contains only timed anonymous cluster IDs;
 embeddings and voice features die with the helper process.

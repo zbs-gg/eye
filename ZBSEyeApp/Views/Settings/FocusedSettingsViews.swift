@@ -42,9 +42,6 @@ struct PermissionsSettingsView: View {
                 }
 
                 captureRepairGroup
-                audioGroup
-                autoCallExclusionsGroup
-                privacyGroup
             }
             .padding(24)
             .frame(maxWidth: 720)
@@ -52,7 +49,6 @@ struct PermissionsSettingsView: View {
         .navigationTitle("Permissions")
         .task {
             await env.permissions.refreshAll()
-            await env.audioSettings.refreshHealth(env.audio)
         }
     }
 
@@ -95,11 +91,29 @@ struct PermissionsSettingsView: View {
         }
     }
 
+}
+
+struct RecordingPrivacySettingsView: View {
+    @Environment(AppEnvironment.self) private var env
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                audioGroup
+                AppExclusionsSettingsContent()
+            }
+            .padding(24)
+            .frame(maxWidth: 720)
+        }
+        .navigationTitle("Recording & privacy")
+        .task { await env.audioSettings.refreshHealth(env.audio) }
+    }
+
     private var audioGroup: some View {
         @Bindable var audio = env.audioSettings
         return SettingsGroup("Audio") {
             Picker("Calls", selection: $audio.callRecordingMode) {
-                ForEach(CallRecordingMode.allCases, id: \.self) { mode in
+                ForEach(CallRecordingMode.availableLocalModes, id: \.self) { mode in
                     Text(mode.label).tag(mode)
                 }
             }
@@ -146,6 +160,20 @@ struct PermissionsSettingsView: View {
         case .off: String(localized: "Audio is off. Screen capture continues.")
         case .meetingsOnly: String(localized: "Timeline audio runs only while Eye has detected an active conversation.")
         case .always: String(localized: "Audio follows recording continuously.")
+        }
+    }
+
+
+}
+
+/// Both entry points edit the same stores; no second exclusion list.
+struct AppExclusionsSettingsContent: View {
+    @Environment(AppEnvironment.self) private var env
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            autoCallExclusionsGroup
+            privacyGroup
         }
     }
 
@@ -214,6 +242,28 @@ struct PermissionsSettingsView: View {
     }
 }
 
+struct AppExclusionsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("App exclusions").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(20)
+            Divider()
+            ScrollView {
+                AppExclusionsSettingsContent()
+                    .padding(20)
+            }
+        }
+        .frame(width: 560, height: 500)
+    }
+}
+
 struct AISettingsView: View {
     @Environment(AppEnvironment.self) private var env
     @State private var pendingAutomaticConsent: AIConsumer?
@@ -236,7 +286,7 @@ struct AISettingsView: View {
                         Spacer()
                     }
                     Divider()
-                    Button("Add or switch AI…") {
+                    Button("Switch model…") {
                         env.aiSetup.present(origin: .settings)
                     }
                     .buttonStyle(.borderedProminent)

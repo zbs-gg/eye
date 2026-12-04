@@ -2,6 +2,64 @@ import GRDB
 import XCTest
 
 final class CallTranscriptWorkerTests: XCTestCase {
+    func testIdlePollingDoesNotSuspendOrUnloadBackgroundEmbeddings() async throws {
+        let events = TranscriptComputeEvents()
+        let fixture = try CallTranscriptWorkerFixture(vectorBackfill: events.hooks)
+        let worker = fixture.makeWorker(modelReady: true) { _, _, _ in
+            XCTFail("An empty queue must not launch the helper")
+            throw FixtureError.helperFailed
+        }
+
+        for now in [3_000, 8_000, 13_000] {
+            let result = await worker.runOne(nowMs: Int64(now))
+            XCTAssertEqual(result, .idle)
+        }
+
+        let recorded = await events.snapshot()
+        XCTAssertTrue(recorded.isEmpty, "Idle speech polling must leave the loaded e5 model alone")
+    }
+
+    func testUnclaimableJobsDoNotInterruptBackgroundEmbeddings() async throws {
+        for update in [
+            "UPDATE call_transcript_jobs SET coverageFrozen = 0",
+            "UPDATE calls SET mediaGeneration = mediaGeneration + 1",
+            "UPDATE calls SET degradationReason = 'automatic_reject_pending'",
+        ] {
+            let events = TranscriptComputeEvents()
+            let fixture = try CallTranscriptWorkerFixture(vectorBackfill: events.hooks)
+            let created = try await fixture.makePendingCheckpoint()
+            try await fixture.database.pool.write { db in try db.execute(sql: update) }
+            let worker = fixture.makeWorker(modelReady: true) { _, _, _ in
+                XCTFail("Ineligible work must not launch the helper")
+                throw FixtureError.helperFailed
+            }
+
+            let result = await worker.runOne(nowMs: 3_000)
+            let recorded = await events.snapshot()
+            let job = try await fixture.job(id: try XCTUnwrap(created.job.id))
+            XCTAssertEqual(result, .idle)
+            XCTAssertTrue(recorded.isEmpty)
+            XCTAssertEqual(job.state, .pending)
+            XCTAssertEqual(job.attempts, 0)
+        }
+    }
+
+    func testClaimableWorkStillReservesSpeechCompute() async throws {
+        let events = TranscriptComputeEvents()
+        let fixture = try CallTranscriptWorkerFixture(vectorBackfill: events.hooks)
+        let created = try await fixture.makePendingCheckpoint()
+        let worker = fixture.makeWorker(modelReady: true) { _, _, _ in
+            throw FixtureError.helperFailed
+        }
+
+        _ = await worker.runOne(nowMs: 3_000)
+
+        let recorded = await events.snapshot()
+        let job = try await fixture.job(id: try XCTUnwrap(created.job.id))
+        XCTAssertEqual(recorded, ["suspend", "resume"])
+        XCTAssertEqual(job.attempts, 1)
+    }
+
     func testFailedCheckpointDoesNotDelayAWaitingFinalJob() {
         XCTAssertEqual(
             CallTranscriptWorker.loopDelay(
@@ -390,11 +448,25 @@ private actor HelperManifestRecorder {
     func snapshot() -> [Item] { items }
 }
 
+private actor TranscriptComputeEvents {
+    private var events: [String] = []
+
+    nonisolated var hooks: AIComputeVectorBackfillHooks {
+        .init(
+            suspendAndDrain: { await self.record("suspend") },
+            resume: { await self.record("resume") }
+        )
+    }
+
+    private func record(_ event: String) { events.append(event) }
+    func snapshot() -> [String] { events }
+}
+
 private final class CallTranscriptWorkerFixture {
     let root: URL
     let database: ZBSEyeDatabase
     let repository: CallRepository
-    let compute = AIComputeCoordinator(vectorBackfill: .noop)
+    let compute: AIComputeCoordinator
     let model = WhisperModelManifest(
         id: "fixture-model",
         displayName: "Fixture",
@@ -410,7 +482,8 @@ private final class CallTranscriptWorkerFixture {
         runtimeArchiveSHA256: String(repeating: "c", count: 64)
     )
 
-    init() throws {
+    init(vectorBackfill: AIComputeVectorBackfillHooks = .noop) throws {
+        compute = AIComputeCoordinator(vectorBackfill: vectorBackfill)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("zbseye-call-worker-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

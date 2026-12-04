@@ -9,6 +9,7 @@ struct AutomaticCallBannerView: View {
     let onEndAndSave: () -> Void
     let onReject: () -> Void
     let onNeverAutoRecord: (AutomaticCallExclusionTarget) -> Void
+    let onDismiss: () -> Void
     @State private var pendingNeverAutoRecordTarget: AutomaticCallExclusionTarget?
 
     var body: some View {
@@ -85,15 +86,6 @@ struct AutomaticCallBannerView: View {
 
     @ViewBuilder
     private var actionButtons: some View {
-        if let target = state.neverAutoRecordTarget,
-           let exclusionTitle = state.neverAutoRecordActionTitle {
-            Button(exclusionTitle) {
-                pendingNeverAutoRecordTarget = target
-            }
-            .disabled(rejectionInProgress)
-            .lineLimit(2)
-            .help("Save this Call and stop this app from starting automatic Calls")
-        }
         if state.presentation.showsEndAndSave {
             Button("End & save", action: onEndAndSave)
                 .buttonStyle(.borderedProminent)
@@ -107,6 +99,29 @@ struct AutomaticCallBannerView: View {
         }
         if state.phase == .finalizing || rejectionInProgress {
             ProgressView().controlSize(.small)
+        }
+        if let target = state.neverAutoRecordTarget,
+           let exclusionTitle = state.neverAutoRecordActionTitle {
+            Menu {
+                Button(exclusionTitle, role: .destructive) {
+                    pendingNeverAutoRecordTarget = target
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+            }
+            .disabled(rejectionInProgress)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("More call options")
+        }
+        if state.phase == .started {
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Hide this notice; recording continues")
+            .accessibilityLabel("Hide call recording notice")
         }
     }
 
@@ -137,17 +152,20 @@ final class AutomaticCallPopupPresenter {
     private let onEndAndSave: Action
     private let onReject: Action
     private let onNeverAutoRecord: ExclusionAction
+    private let onDismiss: Action
     private var panel: AutomaticCallPopupPanel?
     private var hostingView: FirstMouseHostingView<AutomaticCallPopupContent>?
 
     init(
         onEndAndSave: @escaping Action,
         onReject: @escaping Action,
-        onNeverAutoRecord: @escaping ExclusionAction
+        onNeverAutoRecord: @escaping ExclusionAction,
+        onDismiss: @escaping Action
     ) {
         self.onEndAndSave = onEndAndSave
         self.onReject = onReject
         self.onNeverAutoRecord = onNeverAutoRecord
+        self.onDismiss = onDismiss
     }
 
     func update(
@@ -164,7 +182,8 @@ final class AutomaticCallPopupPresenter {
             rejectionInProgress: rejectionInProgress,
             onEndAndSave: onEndAndSave,
             onReject: onReject,
-            onNeverAutoRecord: onNeverAutoRecord
+            onNeverAutoRecord: onNeverAutoRecord,
+            onDismiss: onDismiss
         )
         let panel = panel ?? makePanel(content: content)
         hostingView?.rootView = content
@@ -241,6 +260,7 @@ private struct AutomaticCallPopupContent: View {
     let onEndAndSave: AutomaticCallPopupPresenter.Action
     let onReject: AutomaticCallPopupPresenter.Action
     let onNeverAutoRecord: AutomaticCallPopupPresenter.ExclusionAction
+    let onDismiss: AutomaticCallPopupPresenter.Action
 
     var body: some View {
         AutomaticCallBannerView(
@@ -248,7 +268,8 @@ private struct AutomaticCallPopupContent: View {
             rejectionInProgress: rejectionInProgress,
             onEndAndSave: onEndAndSave,
             onReject: onReject,
-            onNeverAutoRecord: onNeverAutoRecord
+            onNeverAutoRecord: onNeverAutoRecord,
+            onDismiss: onDismiss
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))

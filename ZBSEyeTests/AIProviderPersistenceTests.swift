@@ -2,6 +2,28 @@ import Foundation
 import XCTest
 
 final class AIProviderPersistenceTests: XCTestCase {
+    func testRetiringLocalGenerativeProvidersClearsActivePairAndSavedEndpoints() {
+        var settings = AIProviderSettings(
+            active: AIProvider.lmstudio.rawValue,
+            activeModelID: "qwen-local",
+            models: [
+                AIProvider.lmstudio.rawValue: "qwen-local",
+                AIProvider.codex.rawValue: "gpt-5.4-mini",
+            ],
+            endpoints: [
+                AIProvider.lmstudio.rawValue: "http://127.0.0.1:1234/v1",
+            ]
+        )
+
+        XCTAssertTrue(settings.retireLocalGenerativeProviders())
+        XCTAssertNil(settings.active)
+        XCTAssertNil(settings.activeModelID)
+        XCTAssertFalse(settings.processingDisabledByUser)
+        XCTAssertNil(settings.models[AIProvider.lmstudio.rawValue])
+        XCTAssertNil(settings.endpoints[AIProvider.lmstudio.rawValue])
+        XCTAssertEqual(settings.models[AIProvider.codex.rawValue], "gpt-5.4-mini")
+    }
+
     func testUnreadableCurrentPayloadRecoversLastKnownGoodAndPreservesRawRecoveryCopy() throws {
         let unreadable = try fixtureData("ai-settings-unreadable")
         let lastKnownGood = AIProviderSettings(

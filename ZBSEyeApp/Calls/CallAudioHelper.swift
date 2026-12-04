@@ -30,6 +30,7 @@ private struct CallAudioHelperRequest: Codable, Sendable {
     var targetMe: Int64?
     var targetSystem: Int64?
     var barrierMilliseconds: Int?
+    var inputDeviceUID: String?
 }
 
 struct CallAudioHelperSessionDTO: Codable, Sendable {
@@ -52,6 +53,8 @@ fileprivate struct CallAudioHelperPersistentSession: Codable, Sendable {
     let requestedSystem: Bool
     let startedAtMs: Int64
     let mediaGeneration: Int
+    var inputDeviceUID: String?
+    var stopping: Bool?
 }
 
 struct CallAudioHelperStateStore: Sendable {
@@ -489,16 +492,19 @@ private final class CallAudioHelperRuntime {
     }
 
     private var active: ActiveSession?
+    private var starting = false
+    private var stopping = false
+    private var finishInProgress = false
     private var restartingMicrophone = false
     private var restartingSystem = false
     private var lifecycleGeneration: UInt64 = 0
 
     func idleExitToken() -> UInt64? {
-        active == nil ? lifecycleGeneration : nil
+        active == nil && !starting ? lifecycleGeneration : nil
     }
 
     func shouldExitIdle(token: UInt64) -> Bool {
-        active == nil && lifecycleGeneration == token
+        active == nil && !starting && lifecycleGeneration == token
     }
 
     func restoreIfNeeded() async -> Bool {
@@ -513,6 +519,9 @@ private final class CallAudioHelperRuntime {
                 return true
             }
             guard let saved else { return true }
+            // Process death released the old hardware. A persisted stop intent
+            // must never resurrect microphone capture on launchd recovery.
+            if saved.stopping == true { store.remove(); return true }
             let database = try ZBSEyeDatabase(
                 path: ZBSEyeDatabase.defaultURL().path,
                 runMigrations: false
@@ -535,7 +544,8 @@ private final class CallAudioHelperRuntime {
                     requestedMe: saved.requestedMe,
                     requestedSystem: saved.requestedSystem,
                     startedAtMs: saved.startedAtMs,
-                    mediaGeneration: saved.mediaGeneration
+                    mediaGeneration: saved.mediaGeneration,
+                    inputDeviceUID: saved.inputDeviceUID
                 ),
                 resumePoint: resumePoint,
                 persistState: false
@@ -590,7 +600,7 @@ private final class CallAudioHelperRuntime {
         resumePoint: CallRepository.AudioResumePoint? = nil,
         persistState: Bool = true
     ) async throws -> CallAudioHelperResponse {
-        guard active == nil,
+        guard active == nil, !starting,
               let callID = request.callID,
               let startedAtMs = request.startedAtMs,
               let mediaGeneration = request.mediaGeneration else {
@@ -601,6 +611,10 @@ private final class CallAudioHelperRuntime {
             system: request.requestedSystem == true
         )
         guard !requested.isEmpty else { return .failure("no_requested_source") }
+        starting = true
+        defer { starting = false }
+        stopping = false
+        let inputUID = request.inputDeviceUID ?? (requested.me ? (try? AudioInputDevices.resolve().uid) : nil)
         let dataRoot = try StorageLocation.requireAvailableDataRoot()
         let database = try ZBSEyeDatabase(
             path: ZBSEyeDatabase.defaultURL().path,
@@ -615,7 +629,8 @@ private final class CallAudioHelperRuntime {
                     requestedMe: requested.me,
                     requestedSystem: requested.system,
                     startedAtMs: startedAtMs,
-                    mediaGeneration: mediaGeneration
+                    mediaGeneration: mediaGeneration,
+                    inputDeviceUID: inputUID
                 )
             )
         }
@@ -631,65 +646,56 @@ private final class CallAudioHelperRuntime {
             resumePoint: resumePoint
         )
         let config = AudioConfig()
-        var microphone: AudioCaptureEngine?
-        var microphoneTask: Task<Void, Never>?
-        var system: SystemAudioCaptureEngine?
-        var systemTask: Task<Void, Never>?
+        let microphone = requested.me ? AudioCaptureEngine(config: config, inputDeviceUID: inputUID) : nil
+        let system = requested.system ? SystemAudioCaptureEngine(config: config) : nil
+        // Publish ownership BEFORE the first asynchronous OS start. A Stop
+        // arriving during that start must reach its pending lifecycle token.
+        active = ActiveSession(callID: callID, requested: requested, actual: .none,
+            startedAtMs: startedAtMs, mediaGeneration: mediaGeneration,
+            baselines: baselines, spool: spool, microphone: microphone, system: system,
+            microphoneTask: nil, systemTask: nil)
+        lifecycleGeneration &+= 1
+        let generation = lifecycleGeneration
         var actual = CallSourceSelection.none
-
-        if requested.me {
-            let engine = AudioCaptureEngine(config: config)
-            microphone = engine
+        if let engine = microphone {
             engine.onConfigurationChange = { [weak self] in
-                Task { @MainActor in
-                    await self?.restartSource(.me, callID: callID)
-                }
+                Task { @MainActor in await self?.restartSource(.me, callID: callID) }
             }
-            if let stream = try? engine.start() {
-                actual = CallSourceSelection(me: true, system: actual.system)
-                microphoneTask = Task {
+            do {
+                let stream = try engine.start()
+                actual = CallSourceSelection(me: true, system: false)
+                active?.actual = actual
+                active?.microphoneTask = Task {
                     for await frame in stream { _ = await spool.consume(frame) }
                 }
-            }
+            } catch { Log.audio.error("call_microphone_start_failed: \(error.localizedDescription, privacy: .public)") }
         }
-        if requested.system {
-            let engine = SystemAudioCaptureEngine(config: config)
-            system = engine
+        if let engine = system {
             engine.onStreamStopped = { [weak self] in
-                Task { @MainActor in
-                    await self?.restartSource(.system, callID: callID)
-                }
+                Task { @MainActor in await self?.restartSource(.system, callID: callID) }
             }
-            if let stream = try? await engine.start() {
-                actual = CallSourceSelection(me: actual.me, system: true)
-                systemTask = Task {
+            do {
+                let stream = try await engine.start()
+                guard !stopping, lifecycleGeneration == generation else {
+                    _ = await engine.stopAndDrain()
+                    return .failure("session_start_cancelled")
+                }
+                actual = CallSourceSelection(me: active?.actual.me == true, system: true)
+                active?.actual = actual
+                active?.systemTask = Task {
                     for await frame in stream { _ = await spool.consume(frame) }
                 }
-            }
+            } catch { Log.audio.error("call_system_audio_start_failed: \(error.localizedDescription, privacy: .public)") }
         }
-        guard !actual.isEmpty else {
-            microphone?.stop()
-            _ = await system?.stopAndDrain(timeout: .seconds(5))
-            await spool.closeAdmission()
-            if persistState { stateStore.remove() }
+        guard !stopping, lifecycleGeneration == generation,
+              let session = active, session.callID == callID else {
+            return .failure("session_start_cancelled")
+        }
+        actual = session.actual
+        if actual.isEmpty {
+            _ = try await finish(CallAudioHelperRequest(action: .abort, callID: callID), abort: true)
             return .failure("no_available_source")
         }
-        await spool.setOwnedSources(requested)
-        let session = ActiveSession(
-            callID: callID,
-            requested: requested,
-            actual: actual,
-            startedAtMs: startedAtMs,
-            mediaGeneration: mediaGeneration,
-            baselines: baselines,
-            spool: spool,
-            microphone: microphone,
-            system: system,
-            microphoneTask: microphoneTask,
-            systemTask: systemTask
-        )
-        active = session
-        lifecycleGeneration &+= 1
         if requested.me, !actual.me {
             Task { @MainActor [weak self] in
                 await self?.restartSource(.me, callID: callID)
@@ -743,23 +749,44 @@ private final class CallAudioHelperRuntime {
         guard let active, request.callID == active.callID else {
             return .failure("session_not_found")
         }
-        if let dataRoot = try? StorageLocation.requireAvailableDataRoot() {
-            CallAudioHelperStateStore(dataRoot: dataRoot).remove()
-        }
-        self.active = nil
+        guard !finishInProgress else { return .failure("session_stopping") }
+        finishInProgress = true
+        defer { finishInProgress = false }
+        stopping = true
         lifecycleGeneration &+= 1
-        restartingMicrophone = false
-        restartingSystem = false
-        await active.spool.closeAdmission()
-        active.microphone?.stop()
-        _ = await active.system?.stopAndDrain(timeout: .seconds(5))
+        let stateStore = (try? StorageLocation.requireAvailableDataRoot()).map {
+            CallAudioHelperStateStore(dataRoot: $0)
+        }
+        var stopIntentError: (any Error)?
+        do {
+            guard let stateStore else { throw CallAudioHelperClientError.unavailable }
+            try stateStore.save(CallAudioHelperPersistentSession(
+                callID: active.callID, requestedMe: active.requested.me,
+                requestedSystem: active.requested.system, startedAtMs: active.startedAtMs,
+                mediaGeneration: active.mediaGeneration,
+                inputDeviceUID: active.microphone?.inputDeviceUID, stopping: true))
+        } catch { stopIntentError = error }
+        // Storage loss must never prevent releasing the microphone.
+        let microphoneOutcome = active.microphone?.stop() ?? .notNeeded
+        let systemOutcome = await active.system?.stopAndDrain(timeout: .seconds(5)) ?? .notNeeded
+        guard microphoneOutcome.isConfirmedStopped, systemOutcome.isConfirmedStopped else {
+            // Retain both engines and the persisted stop intent for a retry.
+            return .failure("audio_teardown_unconfirmed")
+        }
         await active.microphoneTask?.value
         await active.systemTask?.value
+        await active.spool.closeAdmission()
+        if let stopIntentError { throw stopIntentError }
         try await recordEngineGaps(active)
-        if abort {
-            return CallAudioHelperResponse(ok: true, errorCode: nil, session: nil, coverage: nil)
+        let result = abort
+            ? CallAudioHelperResponse(ok: true, errorCode: nil, session: nil, coverage: nil)
+            : response(try await active.spool.finish())
+        stateStore?.remove()
+        guard stateStore?.hasActiveDescriptor != true else {
+            return .failure("audio_stop_descriptor_not_cleared")
         }
-        return response(try await active.spool.finish())
+        self.active = nil
+        return result
     }
 
     private func recordEngineGaps(_ session: ActiveSession) async throws {
@@ -770,7 +797,13 @@ private final class CallAudioHelperRuntime {
     }
 
     private func restartSource(_ source: CallAudioSource, callID: Int64) async {
-        guard let current = active, current.callID == callID else { return }
+        guard let current = active, current.callID == callID, !stopping else { return }
+        let generation = lifecycleGeneration
+        if source == .me {
+            active?.actual = CallSourceSelection(me: false, system: current.actual.system)
+        } else {
+            active?.actual = CallSourceSelection(me: current.actual.me, system: false)
+        }
         switch source {
         case .me:
             guard !restartingMicrophone else { return }
@@ -795,14 +828,16 @@ private final class CallAudioHelperRuntime {
                 lastIngressSequence: 0,
                 reason: .sourceUnavailable,
                 startMs: failedAtMs,
-                endMs: failedAtMs + 1
+                endMs: nil
             ),
         ])
 
         var delay: Duration = .seconds(1)
-        while let live = active, live.callID == callID, !Task.isCancelled {
+        while let live = active, live.callID == callID, !stopping,
+              lifecycleGeneration == generation, !Task.isCancelled {
             try? await Task.sleep(for: delay)
-            guard var session = active, session.callID == callID else { return }
+            guard var session = active, session.callID == callID, !stopping,
+                  lifecycleGeneration == generation else { return }
             switch source {
             case .me:
                 let engine = session.microphone ?? AudioCaptureEngine(config: AudioConfig())
@@ -834,6 +869,13 @@ private final class CallAudioHelperRuntime {
                     }
                 }
                 if let stream = try? await engine.start() {
+                    guard !stopping, lifecycleGeneration == generation else {
+                        _ = await engine.stopAndDrain()
+                        return
+                    }
+                    // The other leg may have recovered while start suspended.
+                    guard let latest = active, latest.callID == callID else { return }
+                    session = latest
                     let spool = session.spool
                     session.system = engine
                     session.systemTask = Task {
@@ -858,8 +900,8 @@ private final class CallAudioHelperRuntime {
             callID: session.callID,
             requestedMe: session.requested.me,
             requestedSystem: session.requested.system,
-            actualMe: session.actual.me,
-            actualSystem: session.actual.system,
+            actualMe: !stopping && session.actual.me,
+            actualSystem: !stopping && session.actual.system,
             startedAtMs: session.startedAtMs,
             mediaGeneration: session.mediaGeneration,
             baselineMe: session.baselines.me,

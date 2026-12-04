@@ -5,13 +5,21 @@ struct CallControlView: View {
     @Environment(AppEnvironment.self) private var env
     @Environment(\.openWindow) private var openWindow
     @State private var evidence: CallEvidencePage?
-    @State private var choosingOneCallMode = false
+    @State private var showingAppExclusions = false
     var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Calls").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Button("App exclusions…") { showingAppExclusions = true }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .help("Choose which apps can start Calls or appear in screen history.")
+            }
             Picker("Call recording", selection: callModeBinding) {
-                ForEach(CallRecordingMode.allCases, id: \.self) { mode in
+                ForEach(CallRecordingMode.availableLocalModes, id: \.self) { mode in
                     Text(mode.label).tag(mode)
                 }
             }
@@ -29,17 +37,7 @@ struct CallControlView: View {
         .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
         .accessibilityElement(children: .contain)
         .task(id: refreshKey) { await monitorEvidence() }
-        .confirmationDialog(
-            "Record this Call",
-            isPresented: $choosingOneCallMode,
-            titleVisibility: .visible
-        ) {
-            Button("Audio only") { env.calls.start(mode: .audio) }
-            Button("Audio and video") { env.calls.start(mode: .audioVideo) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This one-time choice does not change the default in Settings.")
-        }
+        .sheet(isPresented: $showingAppExclusions) { AppExclusionsSheet() }
     }
 
     @ViewBuilder
@@ -69,7 +67,7 @@ struct CallControlView: View {
                     evidence: evidence,
                     modelState: env.speechModel.effectiveState
                 )
-                Label(presentation.title, systemImage: icon(for: presentation.kind))
+                Label(String(localized: "Last Call: \(presentation.title)"), systemImage: icon(for: presentation.kind))
                     .font(.caption)
                     .foregroundStyle(color(for: presentation.kind))
                     .lineLimit(2)
@@ -129,15 +127,16 @@ struct CallControlView: View {
     private var callModeBinding: Binding<CallRecordingMode> {
         Binding(
             get: {
-                env.calls.isActive
+                (env.calls.isActive
                     ? env.calls.snapshot.recordingMode
-                    : env.audioSettings.callRecordingMode
+                    : env.audioSettings.callRecordingMode).sanitizedForLocalCapture
             },
             set: { mode in
+                let sanitized = mode.sanitizedForLocalCapture
                 if env.calls.isActive {
-                    env.calls.setRecordingMode(mode)
+                    env.calls.setRecordingMode(sanitized)
                 } else {
-                    env.audioSettings.callRecordingMode = mode
+                    env.audioSettings.callRecordingMode = sanitized
                 }
             }
         )
@@ -145,9 +144,9 @@ struct CallControlView: View {
 
     private func startCall() {
         if env.audioSettings.callRecordingMode == .off {
-            choosingOneCallMode = true
+            env.calls.start(mode: .audio)
         } else {
-            env.calls.start()
+            env.calls.start(mode: .audio)
         }
     }
 

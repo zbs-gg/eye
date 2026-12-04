@@ -3,11 +3,7 @@ import XCTest
 
 @MainActor
 final class AISetupPresentationTests: XCTestCase {
-    func testThreePathsExposeOnlySupportedProvidersWithoutAProviderWall() {
-        XCTAssertEqual(
-            AISetupPresentation.providers(for: .onThisMac),
-            [.zbsEyeLocal, .ollama, .lmstudio, .custom]
-        )
+    func testSetupExposesSubscriptionsFirstAndNoLocalGenerativeProviders() {
         XCTAssertEqual(
             AISetupPresentation.providers(for: .accountOrCode),
             [.codex, .claudeCode]
@@ -19,6 +15,9 @@ final class AISetupPresentationTests: XCTestCase {
 
         let visible = AISetupPath.allCases.flatMap(AISetupPresentation.providers(for:))
         XCTAssertEqual(Set(visible).count, visible.count)
+        XCTAssertTrue(Set(visible).isDisjoint(with: [
+            AIProvider.zbsEyeLocal, .ollama, .lmstudio, .custom,
+        ]))
     }
 
     func testOpeningSetupIsSideEffectFreeAndStartsWithNoProviderSelected() {
@@ -29,15 +28,15 @@ final class AISetupPresentationTests: XCTestCase {
         XCTAssertTrue(presentation.isPresented)
         XCTAssertEqual(presentation.sessionID, sessionID)
         XCTAssertEqual(presentation.origin, .ask)
-        XCTAssertEqual(presentation.selectedPath, .onThisMac)
+        XCTAssertEqual(presentation.selectedPath, .accountOrCode)
         XCTAssertNil(presentation.selectedProvider)
         XCTAssertFalse(presentation.hasEphemeralWork)
     }
 
-    func testAIOffIsACompleteActiveStatusWithoutInventingAProvider() {
+    func testDisconnectedIsACompleteActiveStatusWithoutInventingAProvider() {
         XCTAssertEqual(
             AISetupPresentation.activeLabel(provider: nil, modelID: nil),
-            "AI Off"
+            "Not connected"
         )
         XCTAssertEqual(
             AISetupPresentation.activeLabel(provider: .openrouter, modelID: "model"),

@@ -13,6 +13,9 @@ enum CallRepositoryError: LocalizedError, Sendable, Equatable {
     case speakerRevisionMissing(Int64)
     case invalidSpeakerCorrection(Int64)
     case noSpeakerCorrectionToUndo(Int64)
+    case speakerCorrectionDuringTranscription(Int64)
+    case transcriptReprocessUnavailable(Int64)
+    case transcriptReprocessWouldDiscardSpeakerEdits(Int64)
     case activeCallMustEnd(Int64)
     case invalidMediaMutation(Int64)
     case invalidPrivacyIntent(Int64)
@@ -41,6 +44,12 @@ enum CallRepositoryError: LocalizedError, Sendable, Equatable {
             return "The speaker correction is invalid or does not change the call."
         case .noSpeakerCorrectionToUndo:
             return "There is no earlier speaker correction to restore."
+        case .speakerCorrectionDuringTranscription:
+            return String(localized: "Wait for transcription to finish before editing participants.")
+        case .transcriptReprocessUnavailable:
+            return "This call cannot be reprocessed right now. Its current transcript was kept."
+        case .transcriptReprocessWouldDiscardSpeakerEdits:
+            return "Undo the speaker edits before reprocessing this transcript. Nothing was changed."
         case .activeCallMustEnd:
             return "End the active call before deleting its evidence. Nothing was deleted."
         case .invalidMediaMutation:
@@ -60,12 +69,181 @@ private struct PreferredSpeakerSnapshot {
 /// The only writer for the first-class call tables. Capture code hands Sendable drafts to this actor;
 /// helper and MCP processes never receive this type.
 actor CallRepository {
+    private static let transcriptReprocessProjectionPrefix = "reprocess-source:v1:"
     private let database: ZBSEyeDatabase
     let evidenceStorage: CallRepositoryEvidenceStorage
 
     init(database: ZBSEyeDatabase) {
         self.database = database
         evidenceStorage = CallRepositoryEvidenceStorage(database: database)
+    }
+
+    func saveConversationSelection(callID: Int64, mediaGeneration: Int,
+                                   selection: CallConversationSelection) async throws {
+        try await database.pool.write { db in
+            guard let call = try CallRow.fetchOne(db, key: callID),
+                  call.mediaGeneration == mediaGeneration, let end = call.endTs else {
+                throw CallRepositoryError.invalidMediaMutation(callID)
+            }
+            let bounded = selection.clamped(to: Double(end - call.startTs) / 1_000)
+            let data = try JSONEncoder().encode(bounded)
+            let json = String(decoding: data, as: UTF8.self)
+            try db.execute(sql: """
+                INSERT INTO call_conversation_settings (callId, mediaGeneration, selectionJSON)
+                VALUES (?, ?, ?) ON CONFLICT(callId) DO UPDATE SET
+                mediaGeneration = excluded.mediaGeneration, selectionJSON = excluded.selectionJSON
+                """, arguments: [callID, mediaGeneration, json])
+        }
+    }
+
+    func renameCall(callID: Int64, title: String?, nowMs: Int64) async throws {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false)
+            ? String(trimmed!.prefix(240))
+            : nil
+        try await database.pool.write { db in
+            guard try CallRow.fetchOne(db, key: callID) != nil else {
+                throw CallRepositoryError.callNotFound(callID)
+            }
+            try db.execute(
+                sql: """
+                    INSERT INTO call_context(
+                        callId, captureOwner, disposition, detectorFingerprintHash,
+                        sourceAppBundleID, sourceAppName, trustedOriginHost, title,
+                        participantsJSON, createdAtMs, updatedAtMs
+                    ) VALUES (?, 'manual', 'confirmed', NULL, NULL, NULL, NULL, ?, '[]', ?, ?)
+                    ON CONFLICT(callId) DO UPDATE SET
+                        title = excluded.title,
+                        updatedAtMs = MAX(call_context.updatedAtMs, excluded.updatedAtMs)
+                    """,
+                arguments: [callID, normalized, nowMs, nowMs]
+            )
+            try db.execute(
+                sql: "UPDATE calls SET updatedAtMs = MAX(updatedAtMs, ?) WHERE id = ?",
+                arguments: [nowMs, callID]
+            )
+        }
+    }
+
+    func saveSelfSpeakerName(_ displayName: String, nowMs: Int64) async throws {
+        let normalized = try Self.normalizedSpeakerName(displayName, callID: 0)
+        try await database.pool.write { db in
+            try Self.upsertSpeakerProfile(
+                displayName: normalized,
+                isSelf: true,
+                embeddingBlob: nil,
+                nowMs: nowMs,
+                db: db
+            )
+        }
+    }
+
+    /// Assigns a speaker name to a cluster in this Call: if another cluster in
+    /// the same Call already carries that name, merges into it; otherwise renames
+    /// the cluster, and learns the voiceprint into `call_speaker_profiles`.
+    func assignSpeakerNameInCall(
+        callID: Int64,
+        clusterKey: String,
+        displayName: String,
+        nowMs: Int64
+    ) async throws {
+        try await database.pool.write { db in
+            let snapshot = try Self.preferredSpeakerSnapshot(callID: callID, db: db)
+            let normalizedName = try Self.normalizedSpeakerName(displayName, callID: callID)
+            guard let sourceIndex = snapshot.clusters.firstIndex(where: { $0.clusterKey == clusterKey }) else {
+                throw CallRepositoryError.invalidSpeakerCorrection(callID)
+            }
+            let source = snapshot.clusters[sourceIndex]
+            let isPrimaryMe = Self.isPrimarySelfCluster(clusterKey: clusterKey, clusters: snapshot.clusters)
+
+            if let existingTarget = snapshot.clusters.first(where: {
+                $0.clusterKey != clusterKey
+                    && $0.displayName?.caseInsensitiveCompare(normalizedName) == .orderedSame
+            }) {
+                let mergedEmbedding = Self.mergedEmbedding(existingTarget.embeddingBlob, source.embeddingBlob)
+                let merged = CallSpeakerClusterDraft(
+                    clusterKey: existingTarget.clusterKey,
+                    displayName: normalizedName,
+                    namingProvenance: .manual,
+                    intervals: Self.mergedSpeakerIntervals(existingTarget.intervals + source.intervals),
+                    embeddingBlob: mergedEmbedding
+                )
+                var clusters = snapshot.clusters.filter {
+                    $0.clusterKey != clusterKey && $0.clusterKey != existingTarget.clusterKey
+                }
+                clusters.append(merged)
+                _ = try Self.insertAndPromoteSpeakerRevision(
+                    snapshot: snapshot,
+                    clusters: clusters,
+                    callID: callID,
+                    nowMs: nowMs,
+                    db: db
+                )
+                try Self.upsertSpeakerProfile(
+                    displayName: normalizedName,
+                    isSelf: isPrimaryMe || existingTarget.clusterKey.hasPrefix("me:"),
+                    embeddingBlob: source.embeddingBlob ?? mergedEmbedding,
+                    nowMs: nowMs,
+                    db: db
+                )
+                return
+            }
+
+            if source.displayName != normalizedName || source.namingProvenance != .manual {
+                var clusters = snapshot.clusters
+                clusters[sourceIndex] = CallSpeakerClusterDraft(
+                    clusterKey: source.clusterKey,
+                    displayName: normalizedName,
+                    namingProvenance: .manual,
+                    intervals: source.intervals,
+                    embeddingBlob: source.embeddingBlob
+                )
+                _ = try Self.insertAndPromoteSpeakerRevision(
+                    snapshot: snapshot,
+                    clusters: clusters,
+                    callID: callID,
+                    nowMs: nowMs,
+                    db: db
+                )
+            }
+            try Self.upsertSpeakerProfile(
+                displayName: normalizedName,
+                isSelf: isPrimaryMe,
+                embeddingBlob: source.embeddingBlob,
+                nowMs: nowMs,
+                db: db
+            )
+        }
+    }
+
+    func mergeSpeakerClusters(callID: Int64, from sourceKey: String,
+                              into targetKey: String, nowMs: Int64) async throws {
+        try await database.pool.write { db in
+            let snapshot = try Self.preferredSpeakerSnapshot(callID: callID, db: db)
+            guard sourceKey != targetKey,
+                  let source = snapshot.clusters.first(where: { $0.clusterKey == sourceKey }),
+                  let target = snapshot.clusters.first(where: { $0.clusterKey == targetKey }) else {
+                throw CallRepositoryError.invalidSpeakerCorrection(callID)
+            }
+            let mergedEmbedding = Self.mergedEmbedding(target.embeddingBlob, source.embeddingBlob)
+            let merged = CallSpeakerClusterDraft(clusterKey: target.clusterKey,
+                displayName: target.displayName, namingProvenance: target.namingProvenance,
+                intervals: Self.mergedSpeakerIntervals(target.intervals + source.intervals),
+                embeddingBlob: mergedEmbedding)
+            var clusters = snapshot.clusters.filter { $0.clusterKey != sourceKey && $0.clusterKey != targetKey }
+            clusters.append(merged)
+            _ = try Self.insertAndPromoteSpeakerRevision(snapshot: snapshot, clusters: clusters,
+                callID: callID, nowMs: nowMs, db: db)
+            if let name = target.displayName, !name.isEmpty {
+                try Self.upsertSpeakerProfile(
+                    displayName: name,
+                    isSelf: Self.isPrimarySelfCluster(clusterKey: target.clusterKey, clusters: clusters),
+                    embeddingBlob: source.embeddingBlob ?? mergedEmbedding,
+                    nowMs: nowMs,
+                    db: db
+                )
+            }
+        }
     }
 
     struct ActiveCallResumeState: Sendable {
@@ -553,15 +731,24 @@ actor CallRepository {
                 clusterKey: current.clusterKey,
                 displayName: normalizedName,
                 namingProvenance: .manual,
-                intervals: current.intervals
+                intervals: current.intervals,
+                embeddingBlob: current.embeddingBlob
             )
-            return try Self.insertAndPromoteSpeakerRevision(
+            let revision = try Self.insertAndPromoteSpeakerRevision(
                 snapshot: snapshot,
                 clusters: clusters,
                 callID: callID,
                 nowMs: nowMs,
                 db: db
             )
+            try Self.upsertSpeakerProfile(
+                displayName: normalizedName,
+                isSelf: Self.isPrimarySelfCluster(clusterKey: current.clusterKey, clusters: clusters),
+                embeddingBlob: current.embeddingBlob,
+                nowMs: nowMs,
+                db: db
+            )
+            return revision
         }
     }
 
@@ -601,6 +788,13 @@ actor CallRepository {
                         intervals: []
                     )
                 )
+                try Self.upsertSpeakerProfile(
+                    displayName: normalizedName,
+                    isSelf: false,
+                    embeddingBlob: nil,
+                    nowMs: nowMs,
+                    db: db
+                )
             }
 
             var moved: [CallSpeakerIntervalDraft] = []
@@ -632,7 +826,8 @@ actor CallRepository {
                     clusterKey: cluster.clusterKey,
                     displayName: cluster.displayName,
                     namingProvenance: cluster.namingProvenance,
-                    intervals: Self.mergedSpeakerIntervals(retained)
+                    intervals: Self.mergedSpeakerIntervals(retained),
+                    embeddingBlob: cluster.embeddingBlob
                 )
             }
             guard didMove else {
@@ -646,7 +841,8 @@ actor CallRepository {
                 clusterKey: targetCluster.clusterKey,
                 displayName: targetCluster.displayName,
                 namingProvenance: targetCluster.namingProvenance,
-                intervals: Self.mergedSpeakerIntervals(targetCluster.intervals + moved)
+                intervals: Self.mergedSpeakerIntervals(targetCluster.intervals + moved),
+                embeddingBlob: targetCluster.embeddingBlob
             )
             clusters.removeAll { $0.clusterKey != targetKey && $0.intervals.isEmpty }
 
@@ -691,6 +887,13 @@ actor CallRepository {
         guard let call = try CallRow.fetchOne(db, key: callID) else {
             throw CallRepositoryError.callNotFound(callID)
         }
+        if let transcriptID = call.preferredRevisionId,
+           let key = try String.fetchOne(db,
+                sql: "SELECT projectionKey FROM call_transcript_revisions WHERE id = ?",
+                arguments: [transcriptID]),
+           Self.originalTranscriptJobState(fromReprocessKey: key) != nil {
+            throw CallRepositoryError.speakerCorrectionDuringTranscription(callID)
+        }
         guard let revisionID = call.preferredSpeakerRevisionId,
               let revision = try CallSpeakerRevisionRow.fetchOne(db, key: revisionID),
               revision.callId == callID,
@@ -727,7 +930,8 @@ actor CallRepository {
                 namingProvenance: cluster.namingProvenance,
                 intervals: intervals.map {
                     .init(source: $0.source, startMs: $0.startMs, endMs: $0.endMs)
-                }
+                },
+                embeddingBlob: cluster.embeddingBlob
             )
         }
         return PreferredSpeakerSnapshot(call: call, revision: revision, clusters: clusters)
@@ -828,7 +1032,8 @@ actor CallRepository {
                 ordinal: clusterOrdinal,
                 clusterKey: draft.clusterKey,
                 displayName: draft.displayName,
-                namingProvenance: draft.namingProvenance
+                namingProvenance: draft.namingProvenance,
+                embeddingBlob: draft.embeddingBlob
             )
             try cluster.insert(db)
             guard let clusterID = cluster.id else {
@@ -935,6 +1140,12 @@ actor CallRepository {
     }
 
     func hasClaimableFinalTranscriptJob() async -> Bool {
+        await hasClaimableTranscriptJob(kind: .final)
+    }
+
+    /// Read-only admission check before reserving speech compute. The actual
+    /// claim still rechecks eligibility atomically after the compute drain.
+    func hasClaimableTranscriptJob(kind: CallTranscriptJobKind? = nil) async -> Bool {
         (try? await database.pool.read { db in
             try Bool.fetchOne(
                 db,
@@ -943,7 +1154,7 @@ actor CallRepository {
                         SELECT 1
                         FROM call_transcript_jobs j
                         JOIN calls c ON c.id = j.callId
-                        WHERE j.kind = ? AND j.state = ?
+                        WHERE (? IS NULL OR j.kind = ?) AND j.state = ?
                           AND j.coverageFrozen = 1
                           AND j.mediaGeneration = c.mediaGeneration
                           AND COALESCE(c.degradationReason, '') NOT LIKE 'automatic_reject%'
@@ -954,7 +1165,8 @@ actor CallRepository {
                     )
                     """,
                 arguments: [
-                    CallTranscriptJobKind.final.rawValue,
+                    kind?.rawValue,
+                    kind?.rawValue,
                     CallTranscriptJobState.pending.rawValue,
                 ]
             ) ?? false
@@ -994,6 +1206,95 @@ actor CallRepository {
             call.updatedAtMs = nowMs
             try call.update(db)
         }
+    }
+
+    /// Reuses the one deterministic final job while keeping the current final revision preferred
+    /// until its replacement commits. The detached revision is also the rollback record if the
+    /// helper exhausts its retries.
+    func reprocessFinalTranscript(callID: Int64, nowMs: Int64) async throws {
+        try await database.pool.write { db in
+            guard let call = try CallRow.fetchOne(db, key: callID) else {
+                throw CallRepositoryError.callNotFound(callID)
+            }
+            guard call.state == .ready,
+                  let revisionID = call.preferredRevisionId,
+                  let revision = try CallTranscriptRevisionRow.fetchOne(db, key: revisionID),
+                  revision.callId == callID,
+                  revision.mediaGeneration == call.mediaGeneration,
+                  revision.kind == .final,
+                  revision.state == .ready,
+                  let jobID = revision.jobId,
+                  var job = try CallTranscriptJobRow.fetchOne(db, key: jobID),
+                  job.callId == callID,
+                  job.mediaGeneration == call.mediaGeneration,
+                  job.kind == .final,
+                  job.state == .ready || job.state == .readyDegraded else {
+                throw CallRepositoryError.transcriptReprocessUnavailable(callID)
+            }
+
+            if let speakerRevisionID = call.preferredSpeakerRevisionId {
+                let hasSpeakerCorrections = try Bool.fetchOne(
+                    db,
+                    sql: """
+                        SELECT EXISTS(
+                            SELECT 1 FROM call_speaker_revisions r
+                            WHERE r.id = ? AND r.previousRevisionId IS NOT NULL
+                        )
+                        """,
+                    arguments: [speakerRevisionID]
+                ) ?? false
+                guard !hasSpeakerCorrections else {
+                    throw CallRepositoryError
+                        .transcriptReprocessWouldDiscardSpeakerEdits(callID)
+                }
+            }
+
+            let sourceKey = Self.transcriptReprocessProjectionPrefix
+                + "\(job.state.rawValue):\(jobID):\(revisionID):\(nowMs)"
+            try db.execute(
+                sql: """
+                    UPDATE call_transcript_revisions
+                    SET jobId = NULL, projectionKey = ?
+                    WHERE id = ? AND jobId = ? AND projectionKey IS NULL
+                    """,
+                arguments: [sourceKey, revisionID, jobID]
+            )
+            guard db.changesCount == 1 else {
+                throw CallRepositoryError.transcriptReprocessUnavailable(callID)
+            }
+
+            if let json = try String.fetchOne(db, sql: """
+                SELECT selectionJSON FROM call_conversation_settings
+                WHERE callId = ? AND mediaGeneration = ?
+                """, arguments: [callID, call.mediaGeneration]), let data = json.data(using: .utf8) {
+                let selection = try JSONDecoder().decode(CallConversationSelection.self, from: data)
+                    .clamped(to: Double((call.endTs ?? call.startTs) - call.startTs) / 1_000)
+                job.logicalStartMs = call.startTs + Int64(selection.startSeconds * 1_000)
+                job.logicalEndMs = call.startTs + Int64((selection.endSeconds ?? 0) * 1_000)
+                job.contextStartMs = job.logicalStartMs
+                job.conversationSource = selection.source.rawValue
+            }
+            job.state = .pending
+            job.attempts = 0
+            job.errorCode = nil
+            job.updatedAtMs = nowMs
+            try job.update(db)
+        }
+    }
+
+    func finalTranscriptReprocessIsActive(callID: Int64) async -> Bool {
+        (try? await database.pool.read { db in
+            guard let call = try CallRow.fetchOne(db, key: callID),
+                  let revisionID = call.preferredRevisionId,
+                  let projectionKey = try String.fetchOne(
+                    db,
+                    sql: "SELECT projectionKey FROM call_transcript_revisions WHERE id = ?",
+                    arguments: [revisionID]
+                  ),
+                  Self.originalTranscriptJobState(fromReprocessKey: projectionKey) != nil
+            else { return false }
+            return true
+        }) ?? false
     }
 
     func transcriptJobEvidence(jobID: Int64) async throws -> CallTranscriptJobEvidence {
@@ -1174,10 +1475,14 @@ actor CallRepository {
                   call.preferredSpeakerRevisionId == nil else {
                 throw CallRepositoryError.invalidMediaMutation(callID)
             }
+            let resolvedClusters = try Self.autoMatchSpeakerProfiles(
+                clusters: clusters,
+                db: db
+            )
             try Self.insertSpeakerClusters(
                 revisionID: revisionID,
                 callID: callID,
-                clusters: clusters,
+                clusters: resolvedClusters,
                 db: db
             )
             revision.state = .ready
@@ -1226,6 +1531,179 @@ actor CallRepository {
         }
     }
 
+    private static func mergedEmbedding(_ primary: Data?, _ secondary: Data?) -> Data? {
+        if let primary, let secondary {
+            return SpeakerEmbeddingCodec.blend(
+                existing: primary,
+                sampleCount: 1,
+                incoming: secondary
+            )?.0 ?? primary
+        }
+        return primary ?? secondary
+    }
+
+    private static func isPrimarySelfCluster(
+        clusterKey: String,
+        clusters: [CallSpeakerClusterDraft]
+    ) -> Bool {
+        guard clusterKey.hasPrefix("me:") else { return false }
+        let meClusters = clusters.filter { $0.clusterKey.hasPrefix("me:") }
+        guard let busiest = meClusters.max(by: {
+            spokenDurationMs($0.intervals) < spokenDurationMs($1.intervals)
+        }) else { return false }
+        return busiest.clusterKey == clusterKey
+    }
+
+    private static func spokenDurationMs(_ intervals: [CallSpeakerIntervalDraft]) -> Int64 {
+        intervals.reduce(Int64(0)) { $0 + max(0, $1.endMs - $1.startMs) }
+    }
+
+    private static func upsertSpeakerProfile(
+        displayName: String,
+        isSelf: Bool,
+        embeddingBlob: Data?,
+        nowMs: Int64,
+        db: Database
+    ) throws {
+        if isSelf {
+            try db.execute(
+                sql: "UPDATE call_speaker_profiles SET isSelf = 0 WHERE isSelf = 1 AND displayName != ? COLLATE NOCASE",
+                arguments: [displayName]
+            )
+        }
+        if var existing = try CallSpeakerProfileRow.fetchOne(
+            db,
+            sql: "SELECT * FROM call_speaker_profiles WHERE displayName = ? COLLATE NOCASE",
+            arguments: [displayName]
+        ) {
+            existing.displayName = displayName
+            if isSelf { existing.isSelf = true }
+            if let incoming = embeddingBlob,
+               let blended = SpeakerEmbeddingCodec.blend(
+                   existing: existing.embeddingBlob,
+                   sampleCount: existing.sampleCount,
+                   incoming: incoming
+               ) {
+                existing.embeddingBlob = blended.0
+                existing.sampleCount = blended.1
+            }
+            existing.updatedAtMs = max(existing.updatedAtMs, nowMs)
+            try existing.update(db)
+        } else {
+            let normalizedBlob = embeddingBlob.flatMap { blob in
+                SpeakerEmbeddingCodec.blend(existing: nil, sampleCount: 0, incoming: blob)
+            }
+            var created = CallSpeakerProfileRow(
+                id: nil,
+                displayName: displayName,
+                isSelf: isSelf,
+                embeddingBlob: normalizedBlob?.0,
+                sampleCount: normalizedBlob?.1 ?? 0,
+                createdAtMs: nowMs,
+                updatedAtMs: nowMs
+            )
+            try created.insert(db)
+        }
+    }
+
+    private static func autoMatchSpeakerProfiles(
+        clusters: [CallSpeakerClusterDraft],
+        db: Database
+    ) throws -> [CallSpeakerClusterDraft] {
+        let profiles = try CallSpeakerProfileRow.fetchAll(
+            db,
+            sql: "SELECT * FROM call_speaker_profiles ORDER BY isSelf DESC, updatedAtMs DESC, id ASC"
+        )
+        guard !profiles.isEmpty else { return clusters }
+        var resolved = clusters
+        var claimedProfileIDs: Set<Int64> = []
+
+        // 1. Auto-assign the user's own microphone cluster (`me:*`) when a self profile exists.
+        if let selfProfile = profiles.first(where: \.isSelf) {
+            let meIndices = resolved.indices.filter {
+                resolved[$0].clusterKey.hasPrefix("me:") && resolved[$0].displayName == nil
+            }
+            var chosenMeIndex: Int?
+            if meIndices.count == 1 {
+                chosenMeIndex = meIndices[0]
+            } else if meIndices.count > 1 {
+                if let selfVec = SpeakerEmbeddingCodec.decode(selfProfile.embeddingBlob) {
+                    let scored = meIndices.compactMap { idx -> (Int, Float)? in
+                        guard let vec = SpeakerEmbeddingCodec.decode(resolved[idx].embeddingBlob),
+                              let sim = SpeakerEmbeddingCodec.cosineSimilarity(selfVec, vec),
+                              sim >= 0.65 else { return nil }
+                        return (idx, sim)
+                    }.sorted { $0.1 > $1.1 }
+                    chosenMeIndex = scored.first?.0
+                }
+                if chosenMeIndex == nil {
+                    let totalMeMs = meIndices.reduce(Int64(0)) { $0 + spokenDurationMs(resolved[$1].intervals) }
+                    if let dominant = meIndices.max(by: {
+                        spokenDurationMs(resolved[$0].intervals) < spokenDurationMs(resolved[$1].intervals)
+                    }), totalMeMs > 0, Double(spokenDurationMs(resolved[dominant].intervals)) / Double(totalMeMs) >= 0.7 {
+                        chosenMeIndex = dominant
+                    }
+                }
+            }
+            if let idx = chosenMeIndex {
+                let cluster = resolved[idx]
+                resolved[idx] = CallSpeakerClusterDraft(
+                    clusterKey: cluster.clusterKey,
+                    displayName: selfProfile.displayName,
+                    namingProvenance: .currentCall,
+                    intervals: cluster.intervals,
+                    embeddingBlob: cluster.embeddingBlob
+                )
+                if let id = selfProfile.id { claimedProfileIDs.insert(id) }
+            }
+        }
+
+        // 2. Match remaining unnamed clusters against stored speaker voiceprints.
+        let profileVectors: [(profile: CallSpeakerProfileRow, vector: [Float])] = profiles.compactMap { profile in
+            guard let vector = SpeakerEmbeddingCodec.decode(profile.embeddingBlob) else { return nil }
+            return (profile, vector)
+        }
+        guard !profileVectors.isEmpty else { return resolved }
+
+        struct CandidateMatch {
+            let clusterIndex: Int
+            let profile: CallSpeakerProfileRow
+            let similarity: Float
+        }
+
+        var candidates: [CandidateMatch] = []
+        for idx in resolved.indices where resolved[idx].displayName == nil {
+            guard let clusterVec = SpeakerEmbeddingCodec.decode(resolved[idx].embeddingBlob) else { continue }
+            let isSystemCluster = resolved[idx].clusterKey.hasPrefix("system:")
+            let scored: [(CallSpeakerProfileRow, Float)] = profileVectors.compactMap { entry in
+                if let id = entry.profile.id, claimedProfileIDs.contains(id) { return nil }
+                if isSystemCluster && entry.profile.isSelf { return nil }
+                guard let sim = SpeakerEmbeddingCodec.cosineSimilarity(clusterVec, entry.vector) else { return nil }
+                return (entry.profile, sim)
+            }.sorted { $0.1 > $1.1 }
+
+            guard let best = scored.first, best.1 >= 0.72 else { continue }
+            if scored.count >= 2, best.1 - scored[1].1 < 0.04 { continue }
+            candidates.append(CandidateMatch(clusterIndex: idx, profile: best.0, similarity: best.1))
+        }
+
+        for match in candidates.sorted(by: { $0.similarity > $1.similarity }) {
+            guard resolved[match.clusterIndex].displayName == nil else { continue }
+            if let id = match.profile.id, claimedProfileIDs.contains(id) { continue }
+            if let id = match.profile.id { claimedProfileIDs.insert(id) }
+            let cluster = resolved[match.clusterIndex]
+            resolved[match.clusterIndex] = CallSpeakerClusterDraft(
+                clusterKey: cluster.clusterKey,
+                displayName: match.profile.displayName,
+                namingProvenance: .currentCall,
+                intervals: cluster.intervals,
+                embeddingBlob: cluster.embeddingBlob
+            )
+        }
+
+        return resolved
+    }
+
     func cancelInitialSpeakerRevision(revisionID: Int64) async throws {
         try await database.pool.write { db in
             try db.execute(
@@ -1263,7 +1741,7 @@ actor CallRepository {
         nowMs: Int64
     ) async throws -> CallTranscriptJobState {
         try await database.pool.write { db in
-            guard let job = try CallTranscriptJobRow.fetchOne(db, key: jobID) else {
+            guard var job = try CallTranscriptJobRow.fetchOne(db, key: jobID) else {
                 throw CallRepositoryError.transcriptJobNotFound(jobID)
             }
             guard job.state == .running else { return job.state }
@@ -1271,6 +1749,55 @@ actor CallRepository {
             let shouldRetry = retryable
                 && (maintenanceCancellation || job.attempts < Self.maximumAutomaticTranscriptAttempts)
             let nextState: CallTranscriptJobState = shouldRetry ? .pending : .failed
+
+            if !shouldRetry,
+               job.kind == .final,
+               let call = try CallRow.fetchOne(db, key: job.callId),
+               let sourceRevisionID = call.preferredRevisionId,
+               var sourceRevision = try CallTranscriptRevisionRow.fetchOne(
+                db,
+                key: sourceRevisionID
+               ),
+               let originalState = Self.originalTranscriptJobState(
+                fromReprocessKey: sourceRevision.projectionKey
+               ) {
+                job.logicalStartMs = sourceRevision.logicalStartMs
+                job.logicalEndMs = sourceRevision.logicalEndMs
+                job.contextStartMs = sourceRevision.logicalStartMs
+                let originalSources = try String.fetchAll(db, sql:
+                    "SELECT DISTINCT source FROM call_transcript_segments WHERE revisionId = ?",
+                    arguments: [sourceRevisionID])
+                job.conversationSource = originalSources.count == 1
+                    ? (originalSources[0] == CallAudioSource.me.rawValue ? "microphone" : "system") : nil
+                try job.update(db)
+                sourceRevision.jobId = jobID
+                sourceRevision.projectionKey = nil
+                try sourceRevision.update(db)
+                try db.execute(
+                    sql: """
+                        UPDATE call_transcript_jobs
+                        SET state = ?, errorCode = ?, updatedAtMs = ?
+                        WHERE id = ? AND state = ?
+                        """,
+                    arguments: [
+                        originalState.rawValue,
+                        originalState == .readyDegraded ? "source_gap" : nil,
+                        nowMs,
+                        jobID,
+                        CallTranscriptJobState.running.rawValue,
+                    ]
+                )
+                try db.execute(
+                    sql: """
+                        UPDATE calls
+                        SET state = ?, updatedAtMs = MAX(updatedAtMs, ?)
+                        WHERE id = ?
+                        """,
+                    arguments: [CallLifecycleState.ready.rawValue, nowMs, job.callId]
+                )
+                try Self.admitDeferredCheckpoints(db: db, nowMs: nowMs)
+                return originalState
+            }
             try db.execute(
                 sql: """
                     UPDATE call_transcript_jobs
@@ -1423,6 +1950,18 @@ actor CallRepository {
                 throw CallRepositoryError.transcriptJobNotRunning(jobID)
             }
 
+            var replacesExistingFinal = false
+            if job.kind == .final,
+               let preferredRevisionID = call.preferredRevisionId,
+               let preferredRevision = try CallTranscriptRevisionRow.fetchOne(
+                db,
+                key: preferredRevisionID
+               ) {
+                replacesExistingFinal = Self.originalTranscriptJobState(
+                    fromReprocessKey: preferredRevision.projectionKey
+                ) != nil
+            }
+
             let bounded = TranscriptOverlapReconciler.reconcile(
                 committed: [],
                 incoming: suppliedSegments,
@@ -1458,6 +1997,13 @@ actor CallRepository {
             try job.update(db)
 
             if job.kind == .final {
+                if replacesExistingFinal {
+                    call.preferredSpeakerRevisionId = nil
+                    try db.execute(
+                        sql: "DELETE FROM call_speaker_revisions WHERE callId = ?",
+                        arguments: [job.callId]
+                    )
+                }
                 try db.execute(
                     sql: """
                         DELETE FROM embed_queue
@@ -1647,6 +2193,17 @@ actor CallRepository {
     ) -> Bool {
         (lhs.startMs, lhs.endMs, lhs.source.rawValue, lhs.text)
             < (rhs.startMs, rhs.endMs, rhs.source.rawValue, rhs.text)
+    }
+
+    private static func originalTranscriptJobState(
+        fromReprocessKey key: String?
+    ) -> CallTranscriptJobState? {
+        guard let key, key.hasPrefix(transcriptReprocessProjectionPrefix) else { return nil }
+        let suffix = key.dropFirst(transcriptReprocessProjectionPrefix.count)
+        guard let rawState = suffix.split(separator: ":", maxSplits: 1).first,
+              let state = CallTranscriptJobState(rawValue: String(rawState)),
+              state == .ready || state == .readyDegraded else { return nil }
+        return state
     }
 
     private static func insertSegments(

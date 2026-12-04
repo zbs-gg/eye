@@ -1,8 +1,9 @@
+import AppKit
 import SwiftUI
 
-/// "Ask your memory": a natural-language question → the active optional AI answers
-/// from the retrieved fragments of your screen and conversation history (RAG, cross-lingual).
-/// Local-first: on-device by default, a cloud provider only with the explicit opt-in.
+/// "Ask your memory": local retrieval always returns the closest recorded moments.
+/// An explicitly selected subscription or API provider may add a generated
+/// synthesis from the approved text excerpts.
 struct AskView: View {
     @Environment(AppEnvironment.self) private var env
 
@@ -19,6 +20,7 @@ struct AskView: View {
 }
 
 private struct AskBody: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: AskStore
     @Environment(AppEnvironment.self) private var env
 
@@ -56,6 +58,7 @@ private struct AskBody: View {
             }
             .menuStyle(.borderlessButton)
             Spacer()
+            AskModelControl()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -71,7 +74,7 @@ private struct AskBody: View {
                     if store.busy {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("Thinking about your history…").foregroundStyle(.secondary)
+                            Text("Searching your history…").foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .id("busy")
@@ -81,7 +84,7 @@ private struct AskBody: View {
             }
             .onChange(of: store.messages.count) {
                 if let last = store.messages.last {
-                    withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    withAnimation(reduceMotion ? nil : .default) { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
         }
@@ -90,21 +93,10 @@ private struct AskBody: View {
     private var emptyState: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if !store.llmReady {
-                    GlassCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("AI is off", systemImage: "pause.circle")
-                                .font(.headline)
-                            Text("Timeline and local search keep working. Add AI only when you want a generated answer.")
-                                .font(.callout).foregroundStyle(.secondary)
-                            Button("Add AI") { env.aiSetup.present(origin: .ask) }
-                        }
-                    }
-                }
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
-                        Label("Ask your memory", systemImage: "sparkles").font(.headline)
-                        Text("Ask a question in plain language — ZBS Eye will find the relevant moments in your screen and conversation history and answer from them, with links to the sources.")
+                        Label("Ask your memory", systemImage: "text.magnifyingglass").font(.headline)
+                        Text("Ask in plain language. Eye searches your screen and conversation history, gives the closest answer it can support, and links every source to the exact moment.")
                             .font(.callout).foregroundStyle(.secondary)
                         Text(store.executionDisclosure)
                             .font(.caption).foregroundStyle(.secondary)
@@ -114,7 +106,6 @@ private struct AskBody: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.tint)
-                            .disabled(!store.llmReady)
                         }
                     }
                 }
@@ -140,16 +131,19 @@ private struct AskBody: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1...4)
                 .onSubmit { store.send() }
-                .disabled(store.busy)   // input is available even without an LLM: a real question → a hint, while easter eggs always work 🥚
+                .disabled(store.busy)
             if !store.messages.isEmpty {
                 Button { store.clear() } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Clear conversation")
+                    .accessibilityLabel("Clear conversation")
             }
             Button { store.send() } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.title2)
             }
             .buttonStyle(.borderless)
             .disabled(!store.canSend)
+            .accessibilityLabel("Send question")
+            .help("Send question")
         }
         .padding(12)
     }
@@ -167,6 +161,196 @@ private struct AskBody: View {
         "Summarize the last hour",
         "What did I read today?",
     ]
+}
+
+struct AskModelControl: View {
+    private struct PendingActivation {
+        let provider: AIProvider
+        let intent: ActivationIntent
+    }
+
+    @Environment(AppEnvironment.self) private var env
+    @State private var pendingActivation: PendingActivation?
+
+    var body: some View {
+        Menu {
+            if env.ai.activeProvider != nil {
+                Button {
+                    env.ai.deactivate()
+                } label: {
+                    Label("No model", systemImage: "pause.circle")
+                }
+                Divider()
+            }
+
+            Section("Codex subscription") {
+                codexChoices
+            }
+            Section("Claude Code subscription") {
+                claudeCodeChoices
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: statusIcon)
+                Text(statusLabel)
+                    .lineLimit(1)
+            }
+            .font(.callout.weight(.medium))
+            .foregroundStyle(statusColor)
+        }
+        .menuStyle(.borderlessButton)
+        .help("Change the model used for generated answers")
+        .task {
+            // Subscription discovery is prompt-free. It checks the signed CLI,
+            // account state, and live model catalog; it never sends history.
+            await env.ai.probeCodex()
+            await env.ai.probeClaudeCode()
+        }
+        .alert(
+            "Allow this subscription to answer from Eye?",
+            isPresented: Binding(
+                get: { pendingActivation != nil },
+                set: { if !$0 { pendingActivation = nil } }
+            ),
+            presenting: pendingActivation
+        ) { pending in
+            Button("Cancel", role: .cancel) { pendingActivation = nil }
+            Button("Allow and use") {
+                _ = env.ai.commitActivation(
+                    pending.intent,
+                    grantCloudConsent: true,
+                    consumers: [.ask]
+                )
+                pendingActivation = nil
+            }
+        } message: { pending in
+            Text(consentMessage(for: pending.provider))
+        }
+    }
+
+    @ViewBuilder
+    private var codexChoices: some View {
+        switch env.ai.codexConnection {
+        case .authenticated:
+            modelChoices(for: .codex)
+        case .ready:
+            Button("Sign in to Codex…") { startCodexLogin() }
+        case .loginPending:
+            Button("Complete Codex sign-in") {
+                Task { await env.ai.completeCodexLogin() }
+            }
+            Button("Cancel sign-in", role: .destructive) {
+                Task { await env.ai.cancelCodexLogin() }
+            }
+        case .checking:
+            Label("Checking Codex…", systemImage: "progress.indicator")
+        case .missing:
+            Text("Codex is not installed")
+            Button("Check again") { Task { await env.ai.probeCodex(force: true) } }
+        case .untrusted:
+            Text("Installed Codex is not supported")
+            Button("Check again") { Task { await env.ai.probeCodex(force: true) } }
+        case .error(let message):
+            Text(message)
+            Button("Retry Codex") { Task { await env.ai.probeCodex(force: true) } }
+        case .unknown:
+            Button("Check Codex") { Task { await env.ai.probeCodex() } }
+        }
+    }
+
+    @ViewBuilder
+    private var claudeCodeChoices: some View {
+        switch env.ai.claudeCode {
+        case .found:
+            modelChoices(for: .claudeCode)
+        case .checking:
+            Label("Checking Claude Code…", systemImage: "progress.indicator")
+        case .notFound:
+            Text("Claude Code is not installed")
+            Button("Check again") { Task { await env.ai.probeClaudeCode(force: true) } }
+        case .unavailable(let message):
+            Text(message)
+            Button("Retry Claude Code") {
+                Task { await env.ai.probeClaudeCode(force: true) }
+            }
+        case .unknown:
+            Button("Check Claude Code") { Task { await env.ai.probeClaudeCode() } }
+        }
+    }
+
+    @ViewBuilder
+    private func modelChoices(for provider: AIProvider) -> some View {
+        let models = env.ai.availableModels(for: provider)
+        if models.isEmpty {
+            Text("No models available")
+            Button("Refresh") { Task { await env.ai.connect(provider) } }
+        } else {
+            ForEach(models, id: \.self) { model in
+                Button {
+                    select(model, from: provider)
+                } label: {
+                    if env.ai.activeProvider == provider,
+                       env.ai.activeModelID == model {
+                        Label(
+                            AISetupPresentation.modelShortName(model, provider: provider),
+                            systemImage: "checkmark"
+                        )
+                    } else {
+                        Text(AISetupPresentation.modelShortName(model, provider: provider))
+                    }
+                }
+            }
+        }
+    }
+
+    private func select(_ model: String, from provider: AIProvider) {
+        env.ai.setModel(model, for: provider)
+        guard let intent = env.ai.activationIntent(for: provider, modelID: model) else {
+            Task { await env.ai.connect(provider) }
+            return
+        }
+        if env.ai.hasConsent(provider, for: .ask) {
+            _ = env.ai.commitActivation(intent, consumers: [.ask])
+        } else {
+            pendingActivation = PendingActivation(provider: provider, intent: intent)
+        }
+    }
+
+    private func startCodexLogin() {
+        Task {
+            guard let challenge = await env.ai.startCodexLogin() else { return }
+            NSWorkspace.shared.open(challenge.authorizationURL)
+        }
+    }
+
+    private func consentMessage(for provider: AIProvider) -> String {
+        let recipient = env.ai.recipientDisclosure(for: provider) ?? provider.displayName
+        return String(localized: "Eye will send only the relevant text excerpts for your Ask question to \(recipient). Raw images, audio, and file paths are not sent.")
+    }
+
+    private var statusLabel: String {
+        guard let provider = env.ai.activeProvider,
+              let model = env.ai.activeModelID,
+              provider.isCloud else {
+            return String(localized: "Not connected")
+        }
+        guard env.ai.activeConfig(for: .ask) != nil else {
+            return String(localized: "\(provider.displayName) unavailable")
+        }
+        return "\(provider.displayName) · \(AISetupPresentation.modelShortName(model, provider: provider))"
+    }
+
+    private var statusIcon: String {
+        guard env.ai.activeProvider != nil else { return "bolt.slash" }
+        return env.ai.activeConfig(for: .ask) == nil
+            ? "exclamationmark.triangle.fill"
+            : "checkmark.circle.fill"
+    }
+
+    private var statusColor: Color {
+        guard env.ai.activeProvider != nil else { return .secondary }
+        return env.ai.activeConfig(for: .ask) == nil ? .orange : .green
+    }
 }
 
 private struct MessageRow: View {
@@ -228,12 +412,12 @@ private struct MessageRow: View {
         let provider = AIProvider(rawValue: provenance.providerID)?.displayName
             ?? provenance.providerID
         if provenance.executedLocally {
-            return String(localized: "On this Mac · \(provider) · \(provenance.modelID)")
+            return String(localized: "Answered on this Mac")
         }
         if let upstream = provenance.brokerUpstream {
-            return String(localized: "Cloud · \(provider) → \(upstream) · \(provenance.modelID)")
+            return String(localized: "Answered via \(provider) → \(upstream)")
         }
-        return String(localized: "Cloud · \(provider) · \(provenance.modelID)")
+        return String(localized: "Answered via \(provider)")
     }
 }
 

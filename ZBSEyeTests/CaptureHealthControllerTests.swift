@@ -2,6 +2,143 @@ import XCTest
 
 @MainActor
 final class CaptureHealthControllerTests: XCTestCase {
+    func testCancelledIngestKeepsCurrentStreamAndCreatesNoCoverageGap() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        controller.screenStreamDidStart(generation: 1, nowMs: 1)
+        controller.recordScreenStreamFrame(
+            .init(generation: 1, status: .complete, displayTime: 1), nowMs: 2
+        )
+        let before = controller.snapshot
+
+        XCTAssertFalse(controller.recordScreenIngestFailure(CancellationError(), nowMs: 3))
+        XCTAssertEqual(controller.snapshot, before)
+        XCTAssertTrue(effects.isEmpty)
+        XCTAssertTrue(controller.permitsScreenCycle())
+
+        controller.recordScreenStreamFrame(
+            .init(generation: 1, status: .idle, displayTime: 2), nowMs: 4
+        )
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.lastVerifiedProgressAtMs, 4)
+    }
+
+    func testCancelledIngestDuringScreenshotDoesNotStartRepairOrClearPause() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        controller.setNativeScreenshotPriority(true, nowMs: 1)
+        let before = controller.snapshot
+
+        XCTAssertFalse(controller.recordScreenIngestFailure(CancellationError(), nowMs: 2))
+        XCTAssertEqual(controller.snapshot, before)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.reason, .nativeScreenshot)
+        XCTAssertTrue(effects.isEmpty)
+    }
+
+    func testRealIngestFailureStillOpensGapAndCancellationPreservesRecovery() throws {
+        struct WriteFailure: Error {}
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        controller.screenStreamDidStart(generation: 1, nowMs: 1)
+
+        XCTAssertTrue(controller.recordScreenIngestFailure(WriteFailure(), nowMs: 2))
+        let open = try XCTUnwrap(effects.lastOpen)
+        XCTAssertEqual(open.reason, .screenRequestFailed)
+        XCTAssertFalse(controller.permitsScreenCycle())
+        controller.coverageDidOpen(open, nowMs: 3)
+        let before = controller.snapshot
+        let effectCount = effects.count
+
+        XCTAssertFalse(controller.recordScreenIngestFailure(CancellationError(), nowMs: 4))
+        XCTAssertEqual(controller.snapshot, before)
+        XCTAssertEqual(effects.count, effectCount)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .recovering)
+        controller.recordScreenStreamFrame(
+            .init(generation: 1, status: .complete, displayTime: 2), nowMs: 5
+        )
+        XCTAssertEqual(controller.snapshot, before, "The failed stream cannot clear a real gap")
+    }
+
+    func testLongNativeScreenshotPauseStaysExplicitAndResumeRequiresNewStream() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(
+            nowMs: 0, intent: .init(screenEnabled: true, systemAudioEnabled: true)
+        ) { effects.append($0) }
+        controller.screenStreamDidStart(generation: 1, nowMs: 1)
+        let oldFrame = ScreenStreamFrameStamp(generation: 1, status: .complete, displayTime: 1)
+        controller.recordScreenStreamFrame(oldFrame, nowMs: 2)
+        controller.setNativeScreenshotPriority(true, nowMs: 3)
+        controller.recordScreenStreamFrame(oldFrame, nowMs: 20_000)
+        controller.recordScreenIntentional(.userIdle, nowMs: 20_001)
+        controller.recordSystemAudioProgress(nowMs: 20_002)
+
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .suspended)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.reason, .nativeScreenshot)
+        XCTAssertFalse(controller.snapshot.legs[.screen]!.hasRecentVerifiedProgress(at: 20_003))
+        XCTAssertEqual(controller.snapshot.legs[.systemAudio]?.reason, .verifiedProgress)
+        XCTAssertTrue(controller.permitsSystemAudioStart())
+        XCTAssertTrue(effects.isEmpty, "An intentional screenshot pause is not a capture failure")
+
+        controller.setNativeScreenshotPriority(false, nowMs: 20_004)
+        controller.recordScreenStreamFrame(oldFrame, nowMs: 20_005)
+        controller.recordScreenIntentional(.selfAppExcluded, nowMs: 20_006)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.reason, .awaitingVerifiedProgress)
+        XCTAssertNil(controller.snapshot.legs[.screen]?.lastVerifiedProgressAtMs)
+        controller.screenStreamDidStart(generation: 2, nowMs: 20_007)
+        controller.recordScreenStreamFrame(
+            .init(generation: 2, status: .idle, displayTime: 2), nowMs: 20_008
+        )
+        XCTAssertTrue(controller.snapshot.legs[.screen]!.hasRecentVerifiedProgress(at: 20_009))
+    }
+
+    func testScreenshotPauseCannotHidePhysicalStopFailureOrCallPriority() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        controller.setNativeScreenshotPriority(true, nowMs: 1)
+        controller.recordScreenPipelineFailure(.screenStreamStopped, nowMs: 2)
+        let open = try! XCTUnwrap(effects.lastOpen)
+        controller.coverageDidOpen(open, nowMs: 3)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .recovering)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.reason, .screenStreamStopped)
+        controller.setNativeScreenshotPriority(false, nowMs: 4)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .recovering)
+
+        let callController = CaptureHealthController(nowMs: 0)
+        callController.setCallAudioPriority(true, nowMs: 1)
+        callController.setNativeScreenshotPriority(true, nowMs: 2)
+        XCTAssertFalse(callController.snapshot.intent.screenEnabled)
+        XCTAssertEqual(callController.snapshot.legs[.screen]?.state, .paused)
+        XCTAssertTrue(callController.snapshot.intent.systemAudioEnabled)
+        callController.setNativeScreenshotPriority(false, nowMs: 3)
+        XCTAssertFalse(callController.snapshot.intent.screenEnabled)
+        callController.setCallAudioPriority(false, nowMs: 4)
+        XCTAssertTrue(callController.snapshot.intent.screenEnabled)
+    }
+
+    func testOrdinaryScreenCyclesCannotBypassDurableRecoveryOrItsRetryDelay() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        XCTAssertTrue(controller.permitsScreenCycle())
+        controller.recordScreenPipelineFailure(.screenRequestFailed, nowMs: 1)
+        XCTAssertFalse(controller.permitsScreenCycle(), "Persist the gap before any retry")
+        let open = try! XCTUnwrap(effects.lastOpen)
+        controller.coverageDidOpen(open, nowMs: 2)
+        for _ in 1...3 {
+            XCTAssertFalse(controller.permitsScreenCycle(), "Ordinary ticks must respect retry delay")
+            let attempt = try! XCTUnwrap(effects.lastAttempt)
+            XCTAssertTrue(controller.markScreenRecoveryReady(attempt))
+            XCTAssertTrue(controller.permitsScreenCycle())
+            controller.recordScreenPipelineFailure(.screenRequestFailed, nowMs: 3)
+        }
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .repairRequired)
+        XCTAssertFalse(controller.permitsScreenCycle())
+        controller.repairRequested(.screen, nowMs: 4)
+        XCTAssertFalse(controller.permitsScreenCycle(), "Explicit repair must still drain before admission")
+        XCTAssertTrue(controller.markScreenRecoveryReady(try! XCTUnwrap(effects.lastAttempt)))
+        XCTAssertTrue(controller.permitsScreenCycle())
+        controller.setCallAudioPriority(true, nowMs: 5)
+        XCTAssertFalse(controller.permitsScreenCycle())
+    }
+
     func testCallPriorityPausesOnlyScreenAndKeepsSystemAudioObservable() {
         let controller = CaptureHealthController(
             nowMs: 1,

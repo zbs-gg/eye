@@ -478,8 +478,9 @@ actor SpeakerDiarizationWorker {
                   chunk.endSample > chunk.startSample else {
                 throw SpeakerDiarizationWorkerError.invalidEvidence
             }
-            let boundedStartMs = max(evidence.call.startTs, chunk.startMs)
-            let boundedEndMs = min(endMs, chunk.endMs)
+            guard evidence.transcriptSegments.contains(where: { $0.source == chunk.source }) else { continue }
+            let boundedStartMs = max(evidence.call.startTs, evidence.transcriptRevision.logicalStartMs, chunk.startMs)
+            let boundedEndMs = min(endMs, evidence.transcriptRevision.logicalEndMs, chunk.endMs)
             guard boundedStartMs < boundedEndMs else { continue }
 
             let samplesFromChunkStart = (boundedStartMs - chunk.startMs) * pcmSampleRate / 1_000
@@ -616,11 +617,14 @@ actor SpeakerDiarizationWorker {
             guard let intervals = intervalsByCluster[cluster.clusterKey], !intervals.isEmpty else {
                 return nil
             }
+            let embeddingBlob = result.clusterEmbeddings?[cluster.clusterKey]
+                .flatMap(SpeakerEmbeddingCodec.encode)
             return CallSpeakerClusterDraft(
                 clusterKey: cluster.clusterKey,
                 displayName: nil,
                 namingProvenance: .anonymous,
-                intervals: intervals
+                intervals: intervals,
+                embeddingBlob: embeddingBlob
             )
         }
     }

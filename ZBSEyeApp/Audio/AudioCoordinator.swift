@@ -177,7 +177,8 @@ final class AudioCoordinator {
         let wasRunning = isRunning
         let tasks = stopAdmission()
         let hardwareDrain = Task { @MainActor in
-            let direct = await tasks.systemCapture?.value ?? .notNeeded
+            let direct = Self.combineCaptureOutcomes(tasks.microphoneCapture,
+                await tasks.systemCapture?.value ?? .notNeeded)
             let lateStart = await tasks.system?.value ?? .notNeeded
             return Self.combineCaptureOutcomes(direct, lateStart)
         }
@@ -210,19 +211,20 @@ final class AudioCoordinator {
     private func stopAdmission() -> (
         mic: Task<Void, Never>?,
         system: Task<SystemAudioCaptureTeardownOutcome?, Never>?,
-        systemCapture: Task<SystemAudioCaptureTeardownOutcome, Never>?
+        systemCapture: Task<SystemAudioCaptureTeardownOutcome, Never>?,
+        microphoneCapture: SystemAudioCaptureTeardownOutcome
     ) {
         isRunning = false
         legGeneration += 1
         systemStarting = false
         micRunning = false
         systemRunning = false
-        micEngine.stop()
+        let microphoneCapture = micEngine.stop()
         // finish() closes the frame stream so runLeg can flushFinal; the
         // returned task separately owns the physical Core Audio teardown.
         let systemCapture = systemEngine.stop()
         // We do NOT nil out micTask/systemTask: the next start waits for them via previous (serialization of cycles).
-        return (micTask, systemTask, systemCapture)
+        return (micTask, systemTask, systemCapture, microphoneCapture)
     }
 
     /// Stops only Eye's system-audio leg and waits for both an in-flight start
@@ -516,9 +518,9 @@ final class AudioCoordinator {
             }
             self.systemStarting = false
             self.systemRunning = true
-            self.healthController?.recordSystemAudioProgress(nowMs: Self.epochMs())
             await pipeline.reset()
             for await frame in stream {
+                self.healthController?.recordSystemAudioProgress(nowMs: Self.epochMs())
                 if await self.routeToCallIfOwned(frame) { continue }
                 let closed = await pipeline.feed(frame)
                 if closed { self.onSegment?() }

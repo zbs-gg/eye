@@ -6,6 +6,10 @@ import Foundation
 @main
 struct ZBSEyeMain {
     static func main() {
+        if CommandLine.arguments.contains(AudioCaptureProbe.flag) {
+            Task { @MainActor in exit(await AudioCaptureProbe.run()) }
+            dispatchMain()
+        }
         if CommandLine.arguments.contains(CallAudioHelperSecurity.helperFlag) {
             Task { @MainActor in
                 let command = CallAudioHelperCommand()

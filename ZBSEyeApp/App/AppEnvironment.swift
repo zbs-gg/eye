@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import AppKit
 import Observation
 import UserNotifications
@@ -97,7 +98,14 @@ final class AppEnvironment {
     let workspace = WorkspaceStore()
     private(set) var captureHealth = CaptureHealthReducer(nowMs: 0).snapshot
     private(set) var automaticCallBanner: AutomaticCallBannerState? {
-        didSet { publishAutomaticCallPopup() }
+        didSet { automaticCallBannerDidChange(from: oldValue) }
+    }
+    private(set) var automaticCallBannerDismissedCallID: Int64?
+    var presentedAutomaticCallBanner: AutomaticCallBannerState? {
+        AutomaticCallBannerPresentationVisibility.isVisible(
+            state: automaticCallBanner,
+            dismissedStartedCallID: automaticCallBannerDismissedCallID
+        ) ? automaticCallBanner : nil
     }
     private(set) var automaticCallRejectionCallID: Int64? {
         didSet { publishAutomaticCallPopup() }
@@ -111,6 +119,7 @@ final class AppEnvironment {
     @ObservationIgnored private var captureCoveragePersistenceTasks: [CaptureLeg: Task<Void, Never>] = [:]
     @ObservationIgnored private var captureRepairInProgress = false
     @ObservationIgnored private var automaticCallPopupPresenter: AutomaticCallPopupPresenter?
+    @ObservationIgnored private var automaticCallBannerAutoDismissTask: Task<Void, Never>?
     @ObservationIgnored private var lastAutomaticCallAudioDisabled: Bool?
     @ObservationIgnored private var lastAutomaticCallPermissionAvailability:
         AutomaticCallPermissionAvailability?
@@ -147,7 +156,7 @@ final class AppEnvironment {
     /// The banner state is authoritative. The popup is only a lazily-created mirror and never
     /// requests notification permission or activates Eye.
     private func publishAutomaticCallPopup() {
-        guard let state = automaticCallBanner else {
+        guard let state = presentedAutomaticCallBanner else {
             automaticCallPopupPresenter?.update(
                 state: nil,
                 rejectionInProgress: false
@@ -160,13 +169,48 @@ final class AppEnvironment {
                 onReject: { [weak self] in self?.rejectDetectedCall() },
                 onNeverAutoRecord: { [weak self] target in
                     self?.neverAutoRecordDetectedApp(target)
-                }
+                },
+                onDismiss: { [weak self] in self?.dismissAutomaticCallBannerPresentation() }
             )
         }
         automaticCallPopupPresenter?.update(
             state: state,
             rejectionInProgress: automaticCallRejectionInProgress
         )
+    }
+
+    private func automaticCallBannerDidChange(from previous: AutomaticCallBannerState?) {
+        let state = automaticCallBanner
+        let beganNewStartedNotice = state?.phase == .started
+            && (previous?.phase != .started || previous?.callID != state?.callID)
+
+        if beganNewStartedNotice, let callID = state?.callID {
+            automaticCallBannerDismissedCallID = nil
+            automaticCallBannerAutoDismissTask?.cancel()
+            automaticCallBannerAutoDismissTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled,
+                      let self,
+                      self.automaticCallBanner?.phase == .started,
+                      self.automaticCallBanner?.callID == callID
+                else { return }
+                self.automaticCallBannerAutoDismissTask = nil
+                self.dismissAutomaticCallBannerPresentation()
+            }
+        } else if state?.phase != .started {
+            automaticCallBannerAutoDismissTask?.cancel()
+            automaticCallBannerAutoDismissTask = nil
+            automaticCallBannerDismissedCallID = nil
+        }
+        publishAutomaticCallPopup()
+    }
+
+    func dismissAutomaticCallBannerPresentation() {
+        guard let banner = automaticCallBanner, banner.phase == .started else { return }
+        automaticCallBannerAutoDismissTask?.cancel()
+        automaticCallBannerAutoDismissTask = nil
+        automaticCallBannerDismissedCallID = banner.callID
+        publishAutomaticCallPopup()
     }
     var presentedCallID: Int64?
     /// First launch → onboarding (consent "everything gets recorded" + permissions). Persist: shown until completed.
@@ -201,6 +245,7 @@ final class AppEnvironment {
     @ObservationIgnored private(set) var visualFrameImageLoader: VisualFrameImageLoader?
     private(set) var timelineStore: TimelineStore?
     private(set) var ask: AskStore?
+    @ObservationIgnored private var askServiceInstance: AskService?
     private(set) var cartographer: CartographerStore?
     private(set) var httpServer: ZBSEyeHTTPServer?
     private(set) var automations: DaySummaryStore?
@@ -690,6 +735,12 @@ final class AppEnvironment {
             self.storage = storage
             let db = try ZBSEyeDatabase(path: ZBSEyeDatabase.defaultURL().path)
             self.db = db
+            let lastScreenMs = try await db.pool.read { database in
+                try Int64.fetchOne(database, sql: "SELECT ts FROM screen_captures ORDER BY ts DESC LIMIT 1")
+            }
+            recording.restoreLastScreenCapture(at: lastScreenMs.map {
+                Date(timeIntervalSince1970: Double($0) / 1_000)
+            })
             // Keep Media migration is resolved only after the canonical root,
             // database, and captured-media tree are available. This one-time
             // reconciliation never calls RetentionManager; an uncertain result
@@ -1101,96 +1152,31 @@ final class AppEnvironment {
                 speakerDiarizationWorkerTask = Task.detached(priority: .utility) {
                     await speakerDiarizationWorker.runLoop()
                 }
-                Task { @MainActor [speechModel] in
+                Task { @MainActor [weak self, speechModel, speakerModel, callRepository, callEvidenceQueryService] in
                     await speechModel.refresh()
-                }
-                Task { @MainActor [speakerModel] in
                     await speakerModel.refresh()
+                    if let existing = try? await callEvidenceQueryService.knownSpeakers(),
+                       existing.selfName == nil,
+                       let seeded = Self.defaultMacOwnerFirstName() {
+                        try? await callRepository.saveSelfSpeakerName(
+                            seeded,
+                            nowMs: msFromDate(Date())
+                        )
+                    }
+                    if speechModel.effectiveState == .ready,
+                       speakerModel.snapshot.state == .absent,
+                       self?.recording.lowDiskPaused == false {
+                        speakerModel.install()
+                    }
                 }
             } catch {
                 Log.audio.error("optional Whisper model storage unavailable")
             }
 
-            let localDriver = MLXLocalRuntimeDriver()
-            let localInference = LocalInferenceService(
-                driver: localDriver,
-                computeCoordinator: computeCoordinator
-            )
-            installLocalAIMemoryPressureHandler(for: localInference)
-
-            // The data-root anti-split-brain guard has already passed. Pin the
-            // manager below that exact resolved root for its entire lifetime.
-            let modelRoot = StorageLocation.builtInModelRoot(under: resolvedDataRoot)
-            do {
-                try FileManager.default.createDirectory(
-                    at: modelRoot,
-                    withIntermediateDirectories: true
-                )
-                let hardware = await Task.detached(priority: .utility) {
-                    BuiltInModelHardwareSnapshot.current()
-                }.value
-                let hardwareSupported = hardware.supports(.regular)
-                builtInModels.setHardwareSupport(
-                    hardwareSupported
-                        ? .supported
-                        : .unsupported(
-                            reason: String(localized: "ZBS Eye Local currently requires an Apple silicon Mac16,5 with exactly 64 GB unified memory and macOS 15 or later.")
-                        )
-                )
-                let providerBridge = BuiltInModelProviderBridge(providers: ai)
-                let manager = try BuiltInModelManager(
-                    dataRoot: modelRoot,
-                    manifests: BuiltInModelManifest.all,
-                    downloadClient: BuiltInDownloadClient(
-                        allowedAssetHosts: BuiltInModelRuntimeSupport.allowedAssetHosts,
-                        capacityCheck: { progress in
-                            let available = (try? BuiltInModelRuntimeSupport.availableCapacity(
-                                at: modelRoot
-                            )) ?? 0
-                            return BuiltInModelRuntimeSupport.downloadCapacityDecision(
-                                progress,
-                                availableBytes: available
-                            )
-                        }
-                    ),
-                    hardwareEligibility: { hardware.supports($0) },
-                    capacityReader: {
-                        try BuiltInModelRuntimeSupport.availableCapacity(at: $0)
-                    },
-                    candidateLoader: localInference.candidateLoader(),
-                    runtimeDrainer: localInference.runtimeDrainer(),
-                    effectHandler: { [weak self] effect in
-                        let outcome: (BuiltInModelProviderEffectResult, LLMRouter?) = await MainActor.run {
-                            guard let self else {
-                                return (.retryablePersistenceFailure, nil)
-                            }
-                            let committed = providerBridge.handle(effect)
-                            return (committed, self.llmRouter)
-                        }
-                        if outcome.0 == .applied {
-                            await outcome.1?.selectionOrAuthorizationDidChange()
-                        }
-                        return outcome.0
-                    }
-                )
-                self.builtInModelManager = manager
-                self.builtInModelProviderBridge = providerBridge
-                await builtInModels.attach(manager: manager, providers: ai)
-                if hardwareSupported {
-                    restartBuiltInModelReconciliation(
-                        manager: manager,
-                        providerBridge: providerBridge
-                    )
-                }
-            } catch {
-                builtInModels.setHardwareSupport(
-                    .unavailable(reason: String(localized: "ZBS Eye Local could not open its model storage safely."))
-                )
-                let message = BuiltInModelFailureMessage.userFacing(error, context: .operation)
-                Log.app.error(
-                    "built-in model bootstrap failed closed: \(message, privacy: .public)"
-                )
-            }
+            // Generative local models were retired from Eye. Capture, OCR,
+            // embeddings, transcription, and local search remain on-device;
+            // only optional answer synthesis uses a user-selected subscription
+            // or API provider.
             Task.detached(priority: .utility) {
                 try? await Task.sleep(for: .seconds(30))
                 await backfill.run()
@@ -1272,7 +1258,7 @@ final class AppEnvironment {
                 resourceCoordinator: sckResourceCoordinator
             )
             coordinator.onFrame = { [weak self, weak rec = recording] capturedAt in
-                rec?.noteFrame()
+                rec?.noteFrame(at: capturedAt)
                 Task { @MainActor [weak self] in
                     await self?.timelineStore?.noteFrameAvailable(at: capturedAt)
                 }
@@ -1523,15 +1509,20 @@ final class AppEnvironment {
                                     await MainActor.run { self?.recording.syncAudio() }
                                     return coverage
                                 } catch {
-                                    await coordinator?.exitCallAudioPriority()
-                                    await MainActor.run { self?.recording.syncAudio() }
+                                    // A failed stop still owns physical audio.
+                                    if !callAudioHelperState.hasActiveDescriptor {
+                                        await coordinator?.exitCallAudioPriority()
+                                        await MainActor.run { self?.recording.syncAudio() }
+                                    }
                                     throw error
                                 }
                             },
                             abort: { [weak self, weak coordinator] in
                                 await remote.abort()
-                                await coordinator?.exitCallAudioPriority()
-                                await MainActor.run { self?.recording.syncAudio() }
+                                if !callAudioHelperState.hasActiveDescriptor {
+                                    await coordinator?.exitCallAudioPriority()
+                                    await MainActor.run { self?.recording.syncAudio() }
+                                }
                             }
                         )
                     }
@@ -1539,54 +1530,16 @@ final class AppEnvironment {
             } else {
                 callAudio = localCallAudio
             }
-            let callVideoEngine = CallVideoCaptureEngine(
-                repository: callRepository,
-                mediaRoot: storage.mediaDirectory,
-                resourceCoordinator: sckResourceCoordinator,
-                excludedBundleIDs: { @MainActor [weak self] in
-                    Set(self?.privacy.ignoredBundleIds ?? [])
-                },
-                isNativeScreenshotSuppressed: { [weak coordinator] in
-                    coordinator?.isNativeScreenshotSuppressed() ?? false
-                },
-                waitForNativeScreenshotRelease: { [weak coordinator] in
-                    await coordinator?.waitForNativeScreenshotRelease()
-                }
-            )
+            // Local Call screen-video capture is disabled to avoid ScreenCaptureKit
+            // contention with Timeline and native screenshots. Existing video segments
+            // and future bot/imported videos remain playable in CallDetailView.
             let callVideoPostprocessGate = CallVideoPostprocessAdmissionGate()
-            let callVideoPostProcessor = CallVideoPostProcessor(
-                repository: callRepository,
-                mediaRoot: storage.mediaDirectory,
-                admissionGate: callVideoPostprocessGate
-            )
-            let processPendingCallVideo: @Sendable () -> Void = {
-                Task(priority: .utility) { [callRepository, callVideoPostProcessor] in
-                    let pending =
-                        (try? await callRepository.callIDsNeedingVideoPostprocess()) ?? []
-                    for callID in pending where !Task.isCancelled {
-                        await callVideoPostProcessor.process(callID: callID)
-                    }
-                }
-            }
-            processPendingCallVideo()
             let callVideo = CallVideoControl(
-                lockDisplay: { [callVideoEngine] callID in
-                    await callVideoEngine.lockDisplay(callID: callID)
-                },
-                start: { [callVideoEngine] callID in
-                    await callVideoEngine.start(callID: callID)
-                },
-                requestNativeScreenshotYield: { [callVideoEngine] in
-                    callVideoEngine.requestImmediateNativeScreenshotYield()
-                },
-                stop: { [callVideoEngine] reason in
-                    await callVideoEngine.stop(reason: reason)
-                },
-                postprocess: { [callVideoPostProcessor] callID in
-                    Task(priority: .utility) {
-                        await callVideoPostProcessor.process(callID: callID)
-                    }
-                }
+                lockDisplay: { _ in },
+                start: { _ in .disabled },
+                requestNativeScreenshotYield: {},
+                stop: { _ in .disabled },
+                postprocess: { _ in }
             )
             let callCoordinator = CallCoordinator(
                 repository: callRepository,
@@ -1599,16 +1552,12 @@ final class AppEnvironment {
                     },
                     resumeAfterAudio: { [callVideoPostprocessGate] in
                         callVideoPostprocessGate.resume()
-                        processPendingCallVideo()
                     }
                 ),
                 afterSourceTransition: { [weak callAutomationDispatcher] in
                     await callAutomationDispatcher?.kick()
                 }
             )
-            callVideoEngine.onUnexpectedStateChanged = { [weak calls] state in
-                calls?.videoStateChangedExternally(state)
-            }
             coordinator.onNativeScreenshotYield = { [weak calls] in
                 calls?.nativeScreenshotRequested()
             }
@@ -1659,15 +1608,19 @@ final class AppEnvironment {
                             await MainActor.run { self?.recording.syncAudio() }
                             return coverage
                         } catch {
-                            await coordinator?.exitCallAudioPriority()
-                            await MainActor.run { self?.recording.syncAudio() }
+                            if !callAudioHelperState.hasActiveDescriptor {
+                                await coordinator?.exitCallAudioPriority()
+                                await MainActor.run { self?.recording.syncAudio() }
+                            }
                             throw error
                         }
                     },
                     abort: { [weak self, weak coordinator] in
                         await remote.abort()
-                        await coordinator?.exitCallAudioPriority()
-                        await MainActor.run { self?.recording.syncAudio() }
+                        if !callAudioHelperState.hasActiveDescriptor {
+                            await coordinator?.exitCallAudioPriority()
+                            await MainActor.run { self?.recording.syncAudio() }
+                        }
                     }
                 )
                 let adopted = await callCoordinator.adopt(
@@ -1805,13 +1758,6 @@ final class AppEnvironment {
                 // Fail closed without copying those details into unified logs.
                 Log.app.error("process AI providers failed closed")
             }
-            await adapterOverlay.register(
-                LLMAdapterRegistration(
-                    providerID: AIProvider.zbsEyeLocal.rawValue,
-                    executedLocally: true,
-                    adapter: localInference
-                )
-            )
             let adapterRegistry = ApplicationLLMAdapterRegistry(
                 providers: ai,
                 overlay: adapterOverlay
@@ -1825,7 +1771,6 @@ final class AppEnvironment {
                 guard let llmRouter else { return }
                 await llmRouter.selectionOrAuthorizationDidChange()
             }
-
             let consumerGenerator = RoutedAIConsumerGenerator(router: llmRouter)
             let automationAuditWriter = AutomationAuditWriter()
             self.automationAuditWriter = automationAuditWriter
@@ -1848,6 +1793,7 @@ final class AppEnvironment {
                 router: llmRouter,
                 coverage: coverageQuery
             )
+            self.askServiceInstance = askService
             self.ask = AskStore(
                 service: askService,
                 readiness: ai,
@@ -3730,6 +3676,24 @@ final class AppEnvironment {
         }
     }
 
+    func reprocessCallTranscript(callID: Int64) async -> String? {
+        guard let callRepository else {
+            return String(localized: "Call service is still starting. Try again in a moment.")
+        }
+        guard speechModel.effectiveState == .ready else {
+            return String(localized: "A local speech model is required to split this transcript.")
+        }
+        do {
+            try await callRepository.reprocessFinalTranscript(
+                callID: callID,
+                nowMs: msFromDate(Date())
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     func retryCallSpeakerProcessing(callID: Int64) async -> String? {
         guard let callRepository else {
             return String(localized: "Calls are still initializing.")
@@ -3741,5 +3705,26 @@ final class AppEnvironment {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    func makeCallAskStore(callID: Int64, title: String?) -> AskStore? {
+        guard let askServiceInstance else { return nil }
+        return AskStore(
+            service: askServiceInstance,
+            readiness: ai,
+            fixedScope: AskScopeSnapshot.forCall(id: callID, title: title),
+            limits: .callConversation,
+            onQuestionSent: { AchievementCounters.bump(.questions) }
+        )
+    }
+
+    nonisolated static func defaultMacOwnerFirstName() -> String? {
+        let full = NSFullUserName().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !full.isEmpty else { return nil }
+        let blocked: Set<String> = ["root", "admin", "administrator", "system", "mac", "macbook", "user"]
+        let first = full.components(separatedBy: .whitespacesAndNewlines).first ?? full
+        let cleaned = first.trimmingCharacters(in: .punctuationCharacters)
+        guard cleaned.count >= 2, !blocked.contains(cleaned.lowercased()) else { return nil }
+        return cleaned
     }
 }

@@ -1202,12 +1202,14 @@ private actor CallSpoolLeg {
             guard var resampler else { return false }
             let data = resampler.append(frame.samples)
             self.resampler = resampler
-            _ = try await spool.appendPCM16LE(
-                data,
-                sampleCount: data.count / 2,
-                ingressSequence: frame.timing.ingressSequence,
-                normalizedHostTimeNs: frame.timing.normalizedHostTimeNs
-            )
+            if !data.isEmpty {
+                _ = try await spool.appendPCM16LE(
+                    data,
+                    sampleCount: data.count / 2,
+                    ingressSequence: frame.timing.ingressSequence,
+                    normalizedHostTimeNs: frame.timing.normalizedHostTimeNs
+                )
+            }
             lastFrame = frame.timing
             lastConsumedSequence = frame.timing.ingressSequence
             return true
@@ -1259,7 +1261,9 @@ private actor CallSpoolLeg {
         try await finishResamplerTail()
         let terminal = lastFrame.map(Self.endMs(for:))
             ?? Int64((Date().timeIntervalSince1970 * 1_000).rounded())
-        try await resolveUnboundedGaps(endingAtMs: terminal + 1)
+        let gapEnd = unresolvedDurableGaps.isEmpty ? terminal + 1
+            : max(terminal + 1, Int64((Date().timeIntervalSince1970 * 1_000).rounded()))
+        try await resolveUnboundedGaps(endingAtMs: gapEnd)
         let snapshot = try await spool.finish()
         return (snapshot.watermark?.endSample, gaps.hadAnyGap)
     }
@@ -1267,9 +1271,9 @@ private actor CallSpoolLeg {
     private func resolveUnboundedGaps(endingAtMs: Int64) async throws {
         guard !unresolvedDurableGaps.isEmpty else { return }
         let inferredStart = lastFrame.map(Self.endMs(for:)) ?? endingAtMs - 1
-        let startMs = min(inferredStart, endingAtMs - 1)
         let pending = unresolvedDurableGaps
         for gap in pending {
+            let startMs = min(gap.startMs ?? inferredStart, endingAtMs - 1)
             try await persistGap(gap, startMs: startMs, endMs: max(startMs + 1, endingAtMs))
         }
         unresolvedDurableGaps.removeAll(keepingCapacity: true)

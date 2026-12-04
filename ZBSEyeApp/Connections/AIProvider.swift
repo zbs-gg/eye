@@ -589,6 +589,41 @@ struct AIProviderSettings: Codable, Sendable, Equatable {
         authorizationEpoch.advance()
     }
 
+    /// Local generative providers are no longer part of the product surface.
+    /// Keep their enum identities for decoding older settings and historical
+    /// records, but remove their saved choices so an old LM Studio/Ollama
+    /// selection cannot reappear as an active model after an upgrade.
+    @discardableResult
+    mutating func retireLocalGenerativeProviders() -> Bool {
+        let retired = Set([
+            AIProvider.zbsEyeLocal.rawValue,
+            AIProvider.ollama.rawValue,
+            AIProvider.lmstudio.rawValue,
+            AIProvider.custom.rawValue,
+        ])
+        let retiredActive = active.map(retired.contains) == true
+        var changed = false
+
+        for providerID in retired {
+            changed = models.removeValue(forKey: providerID) != nil || changed
+            changed = endpoints.removeValue(forKey: providerID) != nil || changed
+            changed = cloudConsent.removeValue(forKey: providerID) != nil || changed
+            changed = consentGrants.removeValue(forKey: providerID) != nil || changed
+        }
+
+        if retiredActive {
+            active = nil
+            activeModelID = nil
+            // This is a product migration, not the user's explicit "off"
+            // choice. Ask should truthfully say that no model is connected.
+            processingDisabledByUser = false
+            selectionRevision.advance()
+            authorizationEpoch.advance()
+            changed = true
+        }
+        return changed
+    }
+
     @discardableResult
     mutating func commitDeactivation(_ intent: DeactivationIntent) -> Bool {
         guard

@@ -59,6 +59,26 @@ final class AudioIngressPublisher: @unchecked Sendable {
         }
     }
 
+    /// Called by the delivery worker, never from the hardware callback.
+    func recordHardwareGap(startHostTimeNs: Int64, endHostTimeNs: Int64, callbackHostTimeNs callbackNs: Int64) {
+        let now = Date()
+        let start = AudioHostClockWallMapper.date(for: startHostTimeNs,
+            callbackHostTimeNs: callbackNs, callbackWallDate: now)
+        let end = AudioHostClockWallMapper.date(for: endHostTimeNs,
+            callbackHostTimeNs: callbackNs, callbackWallDate: now)
+        lock.withLock {
+            guard !finished else { return }
+            let sequence = nextSequence
+            nextSequence += 1
+            record(AudioIngressGap(source: source, epoch: epoch,
+                firstIngressSequence: sequence, lastIngressSequence: sequence,
+                reason: .consumerOverflow, startHostTimeNs: startHostTimeNs,
+                endHostTimeNs: endHostTimeNs,
+                startMs: Int64(start.timeIntervalSince1970 * 1_000),
+                endMs: Int64(end.timeIntervalSince1970 * 1_000)))
+        }
+    }
+
     @discardableResult
     func yield(
         samples: [Float],
@@ -182,64 +202,88 @@ final class AudioIngressPublisher: @unchecked Sendable {
     }
 }
 
+/// Streaming windowed-sinc converter. The low-pass cutoff follows the lower
+/// Nyquist limit; retaining past and future input makes chunk boundaries inert.
 struct CallPCM16Resampler: Sendable {
-    private let inputSampleRate: Double
-    private let outputSampleRate: Double
     private let inputStep: Double
+    private let radius: Int
+    private let kernels: [[Float]]
     private var pending: [Float] = []
     private var pendingBase: Int64 = 0
-    private var nextOutputPosition: Double = 0
+    private var outputCount: Int64 = 0
+    private var isFinished = false
+    private static let phases = 256
 
     init(inputSampleRate: Double, outputSampleRate: Double) {
-        self.inputSampleRate = inputSampleRate
-        self.outputSampleRate = outputSampleRate
-        inputStep = inputSampleRate / outputSampleRate
+        let valid = inputSampleRate.isFinite && outputSampleRate.isFinite
+            && inputSampleRate > 0 && outputSampleRate > 0
+        inputStep = valid ? inputSampleRate / outputSampleRate : 0
+        radius = valid && inputSampleRate != outputSampleRate ? 64 : 0
+        if radius == 0 {
+            kernels = [[1]]
+        } else {
+            let cutoff = 0.47 * min(1, outputSampleRate / inputSampleRate)
+            let r = radius
+            kernels = (0..<Self.phases).map { phase in
+                let fraction = Double(phase) / Double(Self.phases)
+                var weights = (-r...r).map { offset -> Float in
+                    let distance = Double(offset) - fraction
+                    let x = 2 * cutoff * distance
+                    let sinc = abs(x) < 1e-12 ? 1 : sin(.pi * x) / (.pi * x)
+                    let u = distance / Double(r)
+                    let window = abs(u) > 1 ? 0 : 0.42 + 0.5 * cos(.pi * u) + 0.08 * cos(2 * .pi * u)
+                    return Float(2 * cutoff * sinc * window)
+                }
+                let sum = weights.reduce(0, +)
+                for i in weights.indices { weights[i] /= sum }
+                return weights
+            }
+        }
     }
 
     mutating func append(_ samples: [Float]) -> Data {
-        guard !samples.isEmpty, inputSampleRate > 0, outputSampleRate > 0 else { return Data() }
+        guard !isFinished, inputStep > 0, !samples.isEmpty else { return Data() }
         pending.append(contentsOf: samples)
         return emit(final: false)
     }
 
     mutating func finish() -> Data {
-        let data = emit(final: true)
-        pending.removeAll(keepingCapacity: false)
-        return data
+        guard !isFinished else { return Data() }
+        isFinished = true
+        let result = emit(final: true)
+        pending.removeAll()
+        return result
     }
 
     private mutating func emit(final: Bool) -> Data {
-        let end = Double(pendingBase + Int64(pending.count))
+        guard inputStep > 0 else { return Data() }
+        let end = pendingBase + Int64(pending.count)
         var output = Data()
-        while nextOutputPosition < end {
-            let lowerAbsolute = Int64(floor(nextOutputPosition))
-            let upperAbsolute = lowerAbsolute + 1
-            if !final && upperAbsolute >= pendingBase + Int64(pending.count) { break }
-            let lowerIndex = Int(lowerAbsolute - pendingBase)
-            guard pending.indices.contains(lowerIndex) else { break }
-            let upperIndex = min(lowerIndex + 1, pending.count - 1)
-            let fraction = Float(nextOutputPosition - Double(lowerAbsolute))
-            let sample = pending[lowerIndex] + (pending[upperIndex] - pending[lowerIndex]) * fraction
-            var pcm = quantize(sample).littleEndian
+        while Double(outputCount) * inputStep < Double(end) {
+            let position = Double(outputCount) * inputStep
+            let center = Int64(floor(position))
+            if !final && center + Int64(radius) >= end { break }
+            let phase = min(Self.phases - 1, Int((position - floor(position)) * Double(Self.phases)))
+            let weights = kernels[radius == 0 ? 0 : phase]
+            var sample: Float = 0
+            for i in weights.indices {
+                let index = center + Int64(i - radius) - pendingBase
+                // Zero extension only at the true stream boundaries.
+                if index >= 0 && index < pending.count {
+                    sample += pending[Int(index)] * weights[i]
+                }
+            }
+            let clamped = sample.isFinite ? min(1, max(-1, sample)) : 0
+            var pcm = (clamped <= -1 ? Int16.min : Int16((clamped * Float(Int16.max)).rounded())).littleEndian
             withUnsafeBytes(of: &pcm) { output.append(contentsOf: $0) }
-            nextOutputPosition += inputStep
+            outputCount += 1
         }
-
-        let keepFromAbsolute = Int64(floor(nextOutputPosition))
-        let removable = min(
-            pending.count,
-            max(0, Int(keepFromAbsolute - pendingBase))
-        )
+        let keepFrom = Int64(floor(Double(outputCount) * inputStep)) - Int64(radius)
+        let removable = min(pending.count, max(0, Int(keepFrom - pendingBase)))
         if removable > 0 {
             pending.removeFirst(removable)
             pendingBase += Int64(removable)
         }
         return output
-    }
-
-    private func quantize(_ sample: Float) -> Int16 {
-        let clamped = min(1, max(-1, sample))
-        if clamped <= -1 { return .min }
-        return Int16((clamped * Float(Int16.max)).rounded())
     }
 }

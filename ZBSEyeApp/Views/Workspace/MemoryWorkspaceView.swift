@@ -6,7 +6,7 @@ struct MemoryWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             WorkspaceHeader()
-            if let banner = env.automaticCallBanner {
+            if let banner = env.presentedAutomaticCallBanner {
                 AutomaticCallBannerView(
                     state: banner,
                     rejectionInProgress: env.automaticCallRejectionInProgress,
@@ -14,7 +14,8 @@ struct MemoryWorkspaceView: View {
                     onReject: { env.rejectDetectedCall() },
                     onNeverAutoRecord: { target in
                         env.neverAutoRecordDetectedApp(target)
-                    }
+                    },
+                    onDismiss: { env.dismissAutomaticCallBannerPresentation() }
                 )
             }
             Divider()

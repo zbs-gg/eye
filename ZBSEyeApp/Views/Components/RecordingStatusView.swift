@@ -6,6 +6,7 @@ import SwiftUI
 /// Wrapped in SwiftUI.TimelineView (1s) — the frame age and staleness are live, not a frozen Date() in the body.
 struct RecordingStatusView: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var compact = false
 
     var body: some View {
@@ -16,8 +17,58 @@ struct RecordingStatusView: View {
 
     @ViewBuilder
     private func statusBody(now: Date) -> some View {
+        if compact {
+            compactStatusBody(now: now)
+        } else {
+            fullStatusBody(now: now)
+        }
+    }
+
+    @ViewBuilder
+    private func compactStatusBody(now: Date) -> some View {
+        HStack(spacing: 10) {
+            if env.calls.isActive {
+                Label("Recording a Call", systemImage: "record.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                Button(role: .destructive) { env.calls.end() } label: {
+                    Image(systemName: "stop.fill")
+                }
+                .buttonStyle(.borderless)
+                .help("End call")
+                .accessibilityLabel("End call")
+            } else if env.recording.isCapturing {
+                screenRow(now: now)
+                if CaptureRepairPresentation(snapshot: env.captureHealth).state == .repairRequired {
+                    Button("Repair Capture") {
+                        Task { await env.repairCapture() }
+                    }
+                    .font(.caption)
+                }
+            } else if env.recording.lowDiskPaused {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.orange).frame(width: 8, height: 8)
+                    Text("Low disk space — capture paused")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } else if let until = env.recording.pausedUntil {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.orange).frame(width: 8, height: 8)
+                    Text("Paused until \(until.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.secondary).frame(width: 8, height: 8)
+                    Text("Paused").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fullStatusBody(now: Date) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            CallControlView(compact: compact)
             if env.calls.isActive {
                 callSourceRows
                 if env.recording.isCapturing {
@@ -73,6 +124,12 @@ struct RecordingStatusView: View {
                     .font(.caption2).foregroundStyle(.orange)
                     .lineLimit(3)
             }
+            if let savedAt = env.recording.lastScreenCaptureAt {
+                Text("Last saved: \(savedAt.formatted(date: Calendar.current.isDateInToday(savedAt) ? .omitted : .abbreviated, time: .standard))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            CallControlView(compact: compact)
             if let error = env.calls.errorMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.caption2)
@@ -131,14 +188,29 @@ struct RecordingStatusView: View {
     }
 
     private func screenRow(now: Date) -> some View {
-        _ = now
-        let state = env.captureHealth.legs[.screen]?.state ?? .paused
-        return sourceRow(
-            active: state == .healthy,
-            warn: state == .recovering || state == .repairRequired || state == .permissionBlocked,
-            icon: "display",
-            text: captureLabel(.screen, state: state)
-        )
+        let health = env.captureHealth.legs[.screen]
+        let state = health?.state ?? .paused
+        let live = health?.hasRecentVerifiedProgress(at: Int64(now.timeIntervalSince1970 * 1_000)) == true
+        let awaiting = state == .healthy && health?.reason == .awaitingVerifiedProgress
+        let warning = state == .recovering || state == .repairRequired
+            || state == .permissionBlocked || (state == .healthy && !live && !awaiting)
+        let label = live ? String(localized: "Screen recording")
+            : state == .suspended && health?.reason == .nativeScreenshot
+                ? String(localized: "Screen capture paused for screenshot")
+            : awaiting ? String(localized: "Starting screen capture…")
+            : state == .healthy ? String(localized: "Screen capture unverified")
+            : captureLabel(.screen, state: state)
+        return HStack(spacing: 6) {
+            Image(systemName: warning ? "exclamationmark.triangle.fill" : "circle.fill")
+                .font(.system(size: live ? 10 : 9))
+                .foregroundStyle(warning ? Color.orange : live ? Color.green : Color.secondary)
+                .symbolEffect(.pulse, options: .repeating, isActive: live && !reduceMotion)
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(warning ? Color.orange : Color.primary)
+        }
     }
 
     private var micOn: Bool { env.audio?.micRunning ?? false }
@@ -205,7 +277,7 @@ struct RecordingStatusView: View {
                     active: false,
                     warn: false,
                     icon: "ear",
-                    text: String(localized: "Listening for microphone use")
+                    text: String(localized: "No Call active · waiting for microphone use")
                 )
             }
         }

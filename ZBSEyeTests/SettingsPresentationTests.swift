@@ -19,7 +19,7 @@ final class SettingsPresentationTests: XCTestCase {
         )
 
         XCTAssertTrue(source.contains(#"String(localized: "Recording a Call")"#))
-        XCTAssertTrue(source.contains(#"String(localized: "Listening for microphone use")"#))
+        XCTAssertTrue(source.contains(#"String(localized: "No Call active · waiting for microphone use")"#))
         XCTAssertFalse(source.contains(#"text: "Recording this meeting""#))
         XCTAssertFalse(source.contains(#"text: "Listening for meetings""#))
     }
@@ -27,9 +27,10 @@ final class SettingsPresentationTests: XCTestCase {
     func testPrimarySettingsContainFocusedRoutesInProductOrder() {
         XCTAssertEqual(
             SettingsRoute.allCases,
-            [.permissions, .ai, .dataStorage, .browserCapture, .mcpTools]
+            [.recordingPrivacy, .permissions, .ai, .dataStorage, .browserCapture, .mcpTools]
         )
         XCTAssertEqual(SettingsRoute.allCases.map(\.title), [
+            "Recording & privacy",
             "Permissions",
             "AI",
             "Data Storage",
@@ -57,13 +58,14 @@ final class SettingsPresentationTests: XCTestCase {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        let help = "Automatic Calls stay armed until Audio is Off or privacy pause is active."
+        let help = "Pausing Timeline does not stop automatic Calls. Choose Don’t record in the Call recording control or use privacy pause to stop them."
 
         XCTAssertTrue(menu.contains("Stop Timeline capture"))
         XCTAssertTrue(menu.contains("Pause Timeline capture"))
         XCTAssertTrue(menu.contains("Start Timeline capture"))
         XCTAssertTrue(menu.contains(help))
-        for surface in [timeline, workspace] {
+        XCTAssertFalse(timeline.contains("env.recording.toggle()"))
+        for surface in [workspace] {
             XCTAssertTrue(surface.contains("Stop Timeline"))
             XCTAssertTrue(surface.contains("Pause Timeline"))
             XCTAssertTrue(surface.contains("Record Timeline"))

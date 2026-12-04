@@ -92,8 +92,8 @@ struct CodexBinaryInspection: Sendable, Equatable {
 }
 
 enum CodexBinaryPolicy {
-    static let allowedVersion = "0.145.0"
-    static let allowedSHA256 = "1da3f4e0e96028b8a771814293c3033dafd1971f943f6c7e79b0897fe705f590"
+    static let allowedVersion = "0.149.0"
+    static let allowedSHA256 = "f4a74117b8142cda581c95ff753abf4508b5636d89682c1ed77e4a9249af8963"
     static let allowedTeamIdentifier = "2DC432GLL2"
     static let allowedSigningAuthority = "Developer ID Application: OpenAI OpCo, LLC (2DC432GLL2)"
 

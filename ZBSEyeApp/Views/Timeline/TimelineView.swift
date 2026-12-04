@@ -9,7 +9,11 @@ struct TimelineView: View {
             if let store = env.timelineStore {
                 TimelineBody(store: store)
                     .environment(env)
-                    .onAppear { store.setPresentationActive(true) }
+                    .background {
+                        WindowVisibilityObserver { visible in
+                            store.setPresentationActive(visible)
+                        }
+                    }
                     .onDisappear { store.setPresentationActive(false) }
                     .task {
                         // The store outlives mode switches. Reloading would move a returning
@@ -27,7 +31,14 @@ struct TimelineView: View {
                         }
                     }
             } else if let err = env.dataError {
-                ContentUnavailableView("DB error", systemImage: "exclamationmark.triangle", description: Text(err))
+                ContentUnavailableView {
+                    Label("History couldn’t be opened", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("Open diagnostics to check storage and access to your history.")
+                } actions: {
+                    Button("Open diagnostics") { env.showSelfRepair = true }
+                    DisclosureGroup("Error details") { Text(err).textSelection(.enabled) }
+                }
             } else {
                 ProgressView("Initializing…")
             }
@@ -48,7 +59,7 @@ private struct TimelineBody: View {
     @State private var extractedTextExpandedFrameID: Int64?
     @State private var reviewPresented = false
 
-    private var showResults: Bool { store.isSearching || !store.results.isEmpty }
+    private var showResults: Bool { store.searchSession.isPresented }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -83,6 +94,7 @@ private struct TimelineBody: View {
         )) {
             if let callID = store.selectedCallID {
                 CallDetailView(callID: callID)
+                    .id(callID)
                     .environment(env)
                     .frame(minWidth: 560, minHeight: 520)
             }
@@ -180,17 +192,6 @@ private struct TimelineBody: View {
             }
             .disabled(!store.hasData || env.automations == nil)
 
-            Button {
-                env.recording.toggle()
-            } label: {
-                Label(timelineRecordingButtonTitle,
-                      systemImage: timelineRecordingButtonStopsIntent ? "stop.circle.fill" : "record.circle")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(timelineRecordingButtonStopsIntent ? .red : .accentColor)
-            .help("Automatic Calls stay armed until Audio is Off or privacy pause is active.")
-            .animation(reduceMotion ? .none : .snappy(duration: 0.2), value: timelineRecordingButtonStopsIntent)
-
             HStack(spacing: 4) {
                 Text("\(env.recording.screenFrameCount)")
                     .font(.system(.body, design: .rounded).weight(.semibold))
@@ -206,18 +207,6 @@ private struct TimelineBody: View {
         .padding(16)
     }
 
-    private var timelineRecordingButtonStopsIntent: Bool {
-        env.recording.isCapturing
-            || (env.recording.lowDiskPaused && env.recording.wantsRecording)
-    }
-
-    private var timelineRecordingButtonTitle: LocalizedStringKey {
-        if env.recording.lowDiskPaused, env.recording.wantsRecording {
-            return "Stop Timeline"
-        }
-        return env.recording.isCapturing ? "Pause Timeline" : "Record Timeline"
-    }
-
     private func openAsk(scope: AskScope) {
         env.workspace.openAsk(scope: scope)
     }
@@ -228,13 +217,22 @@ private struct TimelineBody: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 if store.isSearching { ProgressView().controlSize(.small) }
-                Text(store.isSearching ? "Searching…" : "\(store.results.count) results")
+                Text(searchStatusTitle)
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button { store.clearSearch() } label: { Image(systemName: "xmark") }
+                Button { store.clearSearch() } label: { Label("Close search", systemImage: "xmark").labelStyle(.iconOnly) }
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
+            if store.searchSession.phase == .empty || store.searchSession.phase == .failed {
+                Divider()
+                TimelineSearchFeedbackView(
+                    phase: store.searchSession.phase,
+                    query: store.searchSession.submittedQuery,
+                    onRetry: { Task { await store.runSearch() } },
+                    onEdit: { searchFocused = true }
+                )
+            }
             if !store.results.isEmpty {
                 Divider()
                 ScrollView {
@@ -251,6 +249,14 @@ private struct TimelineBody: View {
         .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
         .frame(maxWidth: 760)
         .padding(.horizontal, 16).padding(.top, 8)
+    }
+
+    private var searchStatusTitle: String {
+        switch store.searchSession.phase {
+        case .idle, .searching: String(localized: "Searching…")
+        case .empty, .failed: String(localized: "Search")
+        case .results: String(localized: "\(store.results.count) results")
+        }
     }
 
     private func resultRow(_ r: SearchResult) -> some View {
@@ -289,7 +295,7 @@ private struct TimelineBody: View {
                 ContentUnavailableView {
                     Label("History is empty", systemImage: "clock.badge.questionmark")
                 } description: {
-                    Text("Press \"Record\" and work in your apps — a scrubbable screen reel will appear here.")
+                    Text("Choose Record Timeline and work in your apps. Your screen history will appear here.")
                 }
             } else {
                 HSplitView {

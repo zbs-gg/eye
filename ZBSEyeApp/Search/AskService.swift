@@ -19,6 +19,13 @@ struct AskGenerationLimits: Sendable, Equatable {
         maximumOutputTokens: 800,
         requestTimeout: .seconds(300)
     )
+
+    static let callConversation = AskGenerationLimits(
+        retrievalLimit: 32,
+        maximumSampleCharacters: 1_800,
+        maximumOutputTokens: 1_200,
+        requestTimeout: .seconds(300)
+    )
 }
 
 struct AskRetrievedEvidence: Sendable {
@@ -50,7 +57,8 @@ protocol AskCoverageProviding: Sendable {
 
 extension CaptureCoverageQuery: AskCoverageProviding {
     func disclosure(for scope: AskScopeSnapshot) async throws -> CaptureCoverageDisclosure {
-        try await disclosure(from: scope.from, to: scope.to)
+        if scope.callID != nil { return .clean }
+        return try await disclosure(from: scope.from, to: scope.to)
     }
 }
 
@@ -105,6 +113,12 @@ protocol AskAnswering: Sendable {
         requestID: UUID,
         limits: AskGenerationLimits
     ) async throws -> AskService.Answer
+    func search(
+        question: String,
+        scope: AskScopeSnapshot,
+        requestID: UUID,
+        limits: AskGenerationLimits
+    ) async throws -> AskService.Answer
 }
 
 extension AskAnswering {
@@ -126,6 +140,17 @@ extension AskAnswering {
             requestID: requestID,
             limits: limits
         )
+    }
+
+    /// Compatibility for older test doubles. Production AskService overrides
+    /// this with the always-available local retrieval path.
+    func search(
+        question: String,
+        scope: AskScopeSnapshot,
+        requestID: UUID,
+        limits: AskGenerationLimits
+    ) async throws -> AskService.Answer {
+        throw AskServiceError.selectionUnavailable
     }
 }
 
@@ -409,10 +434,92 @@ actor AskService: AskAnswering {
         )
     }
 
+    /// Ask must remain useful when generation is off, still reconnecting, or
+    /// temporarily unavailable. This path never crosses an AI-provider
+    /// boundary: it retrieves ranked local evidence and returns its exact
+    /// Timeline sources with a compact, explicitly probabilistic summary.
+    func search(
+        question: String,
+        scope: AskScopeSnapshot,
+        requestID: UUID,
+        limits: AskGenerationLimits = .default
+    ) async throws -> Answer {
+        _ = requestID
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else {
+            return Answer(text: "", truncated: false, sources: [], provenance: nil)
+        }
+        guard limits.retrievalLimit > 0 else {
+            throw AskServiceError.inputTooLarge
+        }
+
+        let language = Self.language(for: question)
+        let coverageDisclosure: CaptureCoverageDisclosure
+        do {
+            coverageDisclosure = try await coverage.disclosure(for: scope)
+        } catch {
+            coverageDisclosure = .metadataUnavailable
+        }
+        let evidence = try await retrieval.retrieve(
+            question: question,
+            scope: scope,
+            limit: limits.retrievalLimit
+        )
+        guard !evidence.isEmpty else {
+            return Answer(
+                text: Self.noHitsMessage(language: language),
+                truncated: false,
+                sources: [],
+                provenance: nil,
+                coverage: coverageDisclosure
+            )
+        }
+
+        return Answer(
+            text: Self.localSearchMessage(language: language, evidence: evidence),
+            truncated: false,
+            sources: evidence.map(\.source),
+            provenance: nil,
+            coverage: coverageDisclosure
+        )
+    }
+
     private static func language(for question: String) -> PromptLanguage {
         question.unicodeScalars.contains(where: {
             (0x0400...0x04FF).contains($0.value)
         }) ? .russian : .english
+    }
+
+    private static func localSearchMessage(
+        language: PromptLanguage,
+        evidence: [AskRetrievedEvidence]
+    ) -> String {
+        let primary = evidence[0].source
+        let application = primary.appName
+            ?? primary.bundleId
+            ?? (primary.kind == .call ? "Call" : "Timeline")
+        let place = [application, primary.windowTitle]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .reduce(into: [String]()) { labels, label in
+                if !labels.contains(label) { labels.append(label) }
+            }
+            .joined(separator: " — ")
+        let when = primary.ts.formatted(date: .abbreviated, time: .shortened)
+        let extraCount = max(0, evidence.count - 1)
+
+        switch language {
+        case .russian:
+            let extra = extraCount == 0
+                ? ""
+                : " Ниже ещё \(extraCount) подходящих источников."
+            return "По локальной истории самое близкое совпадение — \(place), \(when) [1].\(extra) Открой источник, чтобы увидеть точный момент."
+        case .english:
+            let extra = extraCount == 0
+                ? ""
+                : " There are \(extraCount) more matching sources below."
+            return "The closest match in local history is \(place), \(when) [1].\(extra) Open the source to inspect the exact moment."
+        }
     }
 
     private static func systemPrompt(

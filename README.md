@@ -68,8 +68,24 @@ stream only after the native helper and its quiet tail have ended. Call audio co
 Timeline resolves every selected time to the nearest real image at or before that time—never a future frame.
 It keeps two earlier, the current, and four later images close at hand, loads at most two files concurrently,
 and caps decoded-image memory at 128 MB. Missing or retained-away files fall back only to an earlier image.
+Current source suspends Timeline preview/prefetch and live presentation updates while its window is hidden,
+minimized, or fully occluded. Screen and Call recording continue; revealing the window restores its selected
+moment. This reduces background presentation work and is not yet a qualified audio-crackle fix.
 Activity cards lazily show a representative 160×90 frame when one still exists and keep their app-only layout
 when it does not.
+
+## Current-source interface repairs
+
+The current source keeps one Timeline recording button in the workspace header. Search preserves a visible
+empty result and distinguishes a failed request, with edit/retry actions. **Settings → Recording & privacy**
+groups Call mode, Timeline audio, and the separate screen/automatic-Call exclusion lists; macOS permissions
+remain under **Permissions**. Call details retain the saved title, keep transcript reading near the top, and
+collapse video, bookmarks, and range deletion. Video uses a native AppKit player to avoid the SwiftUI player
+metadata path seen in a macOS 26.2 crash. Ask labels its send action and honors Reduce Motion for autoscroll.
+These repairs are installed locally as Developer ID-signed **0.9.0 (41)** in the existing UI Candidate app
+on macOS 26.2. Startup, authenticated MCP diagnostics, and the main-window render passed. This candidate is
+not notarized or publicly qualified; real Call-video playback and complete interactive UI checks remain open.
+See [the repair plan](docs/plans/2026-09-15-ux-ui-repair.md).
 
 ## Calls without a visible bot
 
@@ -80,6 +96,12 @@ name, or keep one alive by itself. Eye also excludes its own processes, a narrow
 `codex_chronicle` capture helper. Known Zoom, Meet, and Teams signals may improve the saved source context, but
 they never decide whether recording is allowed to start. Detection, recording, and saving do not require
 internet access.
+
+Microphone capture uses an input-only queue pinned to a device UID, at that device's native sample rate.
+An explicit input/output route can follow a virtual relay such as Krisp; Eye does not change hardware rates
+or silently replace an unavailable selected microphone. The 16 kHz Call archive uses filtered resampling.
+Hardware callbacks use preallocated buffers, and a failed teardown retains ownership until release is confirmed.
+Local route configuration and installed-build evidence are recorded in the [audio capture review](docs/bugs/2026-09-18-audio-capture-code-review.md).
 
 Eye requests separate microphone and system-audio tracks. Settings choose whether automatic Calls are disabled,
 audio-only, or audio plus the starting display. The active Call can switch between audio and video without
@@ -92,7 +114,7 @@ do not disarm microphone-triggered Calls. Choose **Don't record** or start a pri
 Call should begin. **Don't record** disables automatic Calls; a manual Start then asks for one-time audio or
 audio-and-video without changing the default. Privacy pause remains available from the menu bar even while Timeline capture is paused.
 
-Eye itself and a narrow list of macOS system daemons are always excluded. **Settings → Audio → Don’t
+Eye itself and a narrow list of macOS system daemons are always excluded. **Settings → Recording & privacy → Don’t
 auto-record these apps** adds user-selected bundle identifiers to a separate audio exclusion list; this does
 not change the existing **Private apps** list for screen capture. While a Call is recording, **Never
 auto-record [App]** adds that app to the audio list and saves the current Call.
@@ -100,16 +122,36 @@ auto-record [App]** adds that app to the audio list and saves the current Call.
 When microphone activity disappears, Eye keeps the same Call open for a 30-second grace. **End & save**
 finishes it immediately; **This wasn’t a call** stops and permanently deletes the whole automatic Call. If
 the microphone returns during the grace, the timer is cancelled and the same Call continues. With no action,
-Eye saves once after 30 seconds. There is no post-save Undo; saved Calls can be opened or deleted in Calls.
+Eye saves once after 30 seconds. The initial recording notice can be closed and also leaves after eight seconds;
+closing it does not stop recording. The end-grace and save-result notices still appear because they carry a
+privacy decision or a real result. There is no post-save Undo; saved Calls can be opened or deleted in Calls.
 
 Detection is local. Call context may retain a normalized service host and an opaque fingerprint hash, but
 not the full URL or path, meeting code, window title, or participant names; detector diagnostics log neither
 private form. The ordinary Timeline capture still records visible screen content and may locally retain
 browser URL, title, and text.
 
-Optional Whisper Large V3 Turbo can produce a whole-call transcript after the call. Optional local
-diarization creates anonymous per-call speaker lanes; you may name or correct them for that call. Eye does
-not keep a reusable voiceprint and does not show a live transcript.
+Optional Whisper Large V3 Turbo can produce a transcript after the call. The current source adds a
+conversation workspace: search across the complete transcript, clickable timestamps, a fixed audio player
+with seek/±15 seconds/speed, and a colored participant timeline. A voice sample helps name each participant;
+per-passage assignment, rename, merge and Undo stay local to that Call. Automatic text and anonymous voices
+remain explicitly unverified. Eye keeps no reusable voiceprint and does not show a live transcript.
+
+**Choose conversation or fragment** saves reversible start/end boundaries and a source choice (both,
+system audio, or microphone). It never deletes the original recording. Long repeated passages from both
+sources can be hidden; short answers remain. A possible conversation start based on recurring voices is
+only a preview suggestion, not reliable separation of arbitrary videos or overlapping speech. Audio sources
+are not assumed to identify people. Selecting the source with the cleanest audio also controls export and
+explicit local retranscription. Manual speaker edits must be undone before retranscription; the previous
+transcript remains preferred until replacement succeeds, and a failed pass restores it.
+
+**Save audio + text** writes the selected range as 16 kHz WAV and UTF-8 TXT into a chosen local directory.
+Export timestamps start with the exported audio and retain the original offset in the heading. Boundary
+passages may include words outside the exact audio cut because word-level alignment is not available.
+Incomplete transcript loading, failed audio reads, cancellation, or a changed recording do not publish a
+partial export. Playback stops while another Call is recording. These workspace changes are local source
+work; installed/public release qualification is tracked in the
+[conversation workspace specification](docs/plans/2026-09-16-call-conversation-workspace.md).
 
 ## Optional Browser Bridge
 
@@ -125,10 +167,15 @@ Requests go only to loopback. See the [Browser Bridge privacy details](./docs/BR
 ## Local capture; AI only when you choose it
 
 Recording, indexing, Timeline, Calls, search, REST, and MCP do not require an AI provider. AI starts off.
-On qualified Apple Silicon hardware, one click can download the pinned ZBS Eye Local model. You may instead
-connect a local server, signed-in CLI, or cloud API provider.
+Generated answers use a signed-in Codex or Claude Code subscription by default; API providers remain an
+advanced explicit choice. Local generative models and localhost LLM servers are no longer offered or probed.
 
-That choice changes only generation features such as Ask and Daily Insights. Timeline **Review** is narrower:
+**Ask always searches local history and returns exact Timeline sources.** A provider adds a generated synthesis,
+but is never a gate in front of the question: if it is off, reconnecting, or fails, Ask falls back to ranked local
+results instead of opening model setup or dropping the draft. Ask always shows whether a model is connected,
+and its header menu switches among available subscription models without leaving Ask.
+
+Provider choice otherwise changes generation features such as Ask synthesis and Daily Insights. Timeline **Review** is narrower:
 it uses an existing Codex or Claude Code subscription login, never an API key, and shows provider-reported
 input/cache/output/reasoning tokens plus Codex credits when the bundled dated rate card knows the model.
 Before any non-local provider

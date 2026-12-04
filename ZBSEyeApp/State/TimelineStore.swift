@@ -25,10 +25,9 @@ final class TimelineStore {
     @ObservationIgnored private let coverageQuery: CaptureCoverageQuery?
     @ObservationIgnored let mediaDirectory: URL
     @ObservationIgnored let imageLoader: VisualFrameImageLoader
-    @ObservationIgnored private var searchGen = 0
     @ObservationIgnored private var coverageGen = 0
     @ObservationIgnored private var playTask: Task<Void, Never>?
-    @ObservationIgnored private var playGen = 0   // like searchGen: invalidates a stale player loop
+    @ObservationIgnored private var playGen = 0   // invalidates a stale player loop
     @ObservationIgnored private var windowStart: Date?   // left edge of the strip window; nil = all history (.full)
     @ObservationIgnored private var liveTask: Task<Void, Never>?
     @ObservationIgnored private var visualLoadTask: Task<Void, Never>?
@@ -53,8 +52,9 @@ final class TimelineStore {
     var audioDensity: [DensityBucket] = []   // the strip's second track: where in history there's speech
     var callSpans: [CallTimelineSpan] = []
     var searchQuery = ""
-    var results: [SearchResult] = []
-    var isSearching = false
+    let searchSession = TimelineSearchSession()
+    var results: [SearchResult] { searchSession.results }
+    var isSearching: Bool { searchSession.isSearching }
     var coverageDisclosure: CaptureCoverageDisclosure = .clean
     /// An open audio segment (click on an audio hit): transcript + playback. Previously an audio hit
     /// was a dead end — the nearest screen frame was shown, the transcript vanished.
@@ -424,17 +424,17 @@ final class TimelineStore {
         guard !isPlaying else { return }                       // the player moves time itself
         let generation = navigationGeneration
         guard let b = try? await timeline.bounds() else { return }
-        guard generation == navigationGeneration, !isPlaying else { return }
+        guard isPresentationActive, generation == navigationGeneration, !isPlaying else { return }
         guard b.newest != bounds.newest || b.oldest != bounds.oldest else { return }
         bounds = b
         if followsLiveTail, let n = b.newest {
             cursor = n
             let loadedCurrent = try? await timeline.frameAt(n)
-            guard generation == navigationGeneration, followsLiveTail else { return }
+            guard isPresentationActive, generation == navigationGeneration, followsLiveTail else { return }
             current = loadedCurrent
             await refreshVisualContext(at: n, anchorID: current?.id)
         }
-        guard generation == navigationGeneration else { return }
+        guard isPresentationActive, generation == navigationGeneration else { return }
         _ = reframeWindowIfNeeded()
         await refreshDensity(navigationGeneration: generation)
     }
@@ -446,20 +446,20 @@ final class TimelineStore {
         guard isPresentationActive else { return }
         let generation = navigationGeneration
         guard !isPlaying, let b = try? await timeline.bounds() else { return }
-        guard generation == navigationGeneration, !isPlaying else { return }
+        guard isPresentationActive, generation == navigationGeneration, !isPlaying else { return }
         let changed = b.newest != bounds.newest || b.oldest != bounds.oldest
         bounds = b
         if followsLiveTail, let newest = b.newest {
             cursor = newest
             let loadedCurrent = try? await timeline.frameAt(newest)
-            guard generation == navigationGeneration, followsLiveTail else { return }
+            guard isPresentationActive, generation == navigationGeneration, followsLiveTail else { return }
             current = loadedCurrent
             await refreshVisualContext(
                 at: newest,
                 anchorID: current?.id
             )
         }
-        guard generation == navigationGeneration else { return }
+        guard isPresentationActive, generation == navigationGeneration else { return }
         if changed || timestamp >= rangeStart {
             _ = reframeWindowIfNeeded()
             await refreshDensity(navigationGeneration: generation)
@@ -654,23 +654,18 @@ final class TimelineStore {
 
     func runSearch() async {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { results = []; return }
+        guard !q.isEmpty else { clearSearch(); return }
         AchievementCounters.bump(.searches)                 // "Detective" achievement
-        searchGen += 1
-        let gen = searchGen
-        isSearching = true
-        let r = (try? await search.search(query: q)) ?? []
-        guard gen == searchGen else { return }   // a stale result arrived — ignore
-        results = r
+        let accepted = await searchSession.run(query: q) { [search] query in
+            try await search.search(query: query)
+        }
+        guard accepted else { return }
         await refreshCoverage(from: nil, to: nil)
-        isSearching = false
     }
 
     func clearSearch() {
         searchQuery = ""
-        results = []
-        isSearching = false      // otherwise showResults (isSearching||!results) keeps the overlay open
-        searchGen += 1           // invalidate any in-flight runSearch — its result will be dropped (gen != searchGen)
+        searchSession.dismiss()
         Task { [weak self] in
             guard let self else { return }
             await self.refreshCoverage(from: self.rangeStart, to: self.rangeEnd)
@@ -681,7 +676,7 @@ final class TimelineStore {
         pause()                // jumping to a hit = manual navigation, not autoplay
         let generation = beginUserNavigation()
         followsLiveTail = false
-        results = []
+        searchSession.dismiss()
         searchQuery = ""
         cursor = r.ts          // cursor first — refresh computes the frame+density for the new moment
         if r.kind == .call {

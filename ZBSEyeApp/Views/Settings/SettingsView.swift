@@ -29,6 +29,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationDestination(for: SettingsRoute.self) { route in
                 switch route {
+                case .recordingPrivacy: RecordingPrivacySettingsView()
                 case .permissions: PermissionsSettingsView()
                 case .ai: AISettingsView()
                 case .dataStorage: DataStorageSettingsView()
@@ -89,6 +90,8 @@ struct SettingsView: View {
 
     private func summary(for route: SettingsRoute) -> String {
         switch route {
+        case .recordingPrivacy:
+            return String(localized: "Calls: \(env.audioSettings.callRecordingMode.label)")
         case .permissions:
             return permissionIssueCount == 0
                 ? String(localized: "Ready · screen, microphone, sound")

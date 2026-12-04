@@ -20,6 +20,7 @@ final class CaptureHealthController {
     /// that preference: screen off, system audio on.
     private var requestedIntent: CaptureIntent
     private var callAudioPriority = false
+    private var nativeScreenshotStartedAtMs: Int64?
     private var activeScreenStreamGeneration: Int64?
     private var screenRecoveryAdmission: CaptureRecoveryAttempt?
     private var screenLocked = false
@@ -29,7 +30,32 @@ final class CaptureHealthController {
 
     private(set) var pipelineGeneration: Int64 = 0
 
-    var snapshot: CaptureHealthSnapshot { reducer.snapshot }
+    var snapshot: CaptureHealthSnapshot {
+        var current = reducer.snapshot
+        // This is an intentional physical screen pause, not a failed stream.
+        // Keep the reducer's recovery and durable coverage state intact, and
+        // never cover a real failure or a stronger pause with this presentation.
+        if let startedAtMs = nativeScreenshotStartedAtMs,
+           current.suspension == nil,
+           current.intent.screenEnabled,
+           var screen = current.legs[.screen], screen.state == .healthy {
+            screen.state = .suspended
+            screen.reason = .nativeScreenshot
+            screen.stateSinceMs = startedAtMs
+            current.legs[.screen] = screen
+            if current.aggregate == .healthy { current.aggregate = .suspended }
+        }
+        return current
+    }
+
+    func setNativeScreenshotPriority(_ active: Bool, nowMs: Int64) {
+        guard active != (nativeScreenshotStartedAtMs != nil) else { return }
+        nativeScreenshotStartedAtMs = active ? nowMs : nil
+        // Pending callbacks from the yielded stream cannot turn its stopped
+        // generation green; only a newly published stream may prove progress.
+        activeScreenStreamGeneration = nil
+        apply(reducer.reduce(.screenStreamWillRestart, at: nowMs))
+    }
 
     init(
         nowMs: Int64,
@@ -57,7 +83,8 @@ final class CaptureHealthController {
             guard let admission = screenRecoveryAdmission,
                   isCurrentRecoveryAttempt(admission) else { return }
         }
-        guard !screenLocked,
+        guard nativeScreenshotStartedAtMs == nil,
+              !screenLocked,
               pendingCoverageOpens[.screen] == nil,
               snapshot.intent.screenEnabled,
               snapshot.permissions[.screen] == .granted,
@@ -129,6 +156,16 @@ final class CaptureHealthController {
             reason: reason,
             nowMs: nowMs
         )
+    }
+
+    /// Ingest rolls back a revoked capture cycle before returning cancellation.
+    /// That is expected when screenshot/privacy/session admission closes; it
+    /// must not retire a healthy stream or persist a false recovery interval.
+    /// Return whether this is a failure that the caller should log.
+    func recordScreenIngestFailure(_ error: any Error, nowMs: Int64) -> Bool {
+        guard !(error is CancellationError) else { return false }
+        recordScreenPipelineFailure(.screenRequestFailed, nowMs: nowMs)
+        return true
     }
 
     func invalidatePipeline(
@@ -328,6 +365,19 @@ final class CaptureHealthController {
         // in flight without exposing an unrecorded uncertainty episode.
         publish(snapshot)
         effects.forEach(emit)
+    }
+
+    /// Ordinary ticks cannot bypass the retry delay or exhausted repair state.
+    /// Only a physically drained, controller-admitted recovery can reopen work.
+    func permitsScreenCycle() -> Bool {
+        guard pendingCoverageOpens[.screen] == nil,
+              snapshot.intent.screenEnabled,
+              snapshot.permissions[.screen] == .granted,
+              snapshot.suspension == nil,
+              let health = snapshot.legs[.screen] else { return false }
+        if health.state == .healthy { return true }
+        guard health.state == .recovering, let admission = screenRecoveryAdmission else { return false }
+        return isCurrentRecoveryAttempt(admission)
     }
 
     func permitsSystemAudioStart() -> Bool {

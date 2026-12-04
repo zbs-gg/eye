@@ -356,27 +356,62 @@ actor CallEvidenceQueryService {
     }
 
     func playbackChunks(callID: Int64, source: CallAudioSource) async throws -> [CallPlaybackChunk] {
+        let snapshot = try await conversationAudio(callID: callID)
+        return source == .me ? snapshot.microphone : snapshot.system
+    }
+
+    func conversationAudio(callID: Int64) async throws -> CallConversationAudioSnapshot {
         guard callID > 0 else { throw CallEvidenceRequestError.invalidIdentifier }
         return try await database.pool.read { db in
             guard let call = try CallRow.fetchOne(db, key: callID) else {
                 throw CallEvidenceRequestError.notFound
             }
-            return try CallAudioChunkRow.fetchAll(
+            let rows = try CallAudioChunkRow.fetchAll(db, sql: """
+                SELECT * FROM call_audio_chunks
+                WHERE callId = ? AND mediaGeneration = ? AND finalized = 1
+                ORDER BY startMs, epoch, sequence, id
+                """, arguments: [callID, call.mediaGeneration])
+            func chunks(_ source: CallAudioSource) -> [CallPlaybackChunk] {
+                rows.filter { $0.source == source }.map { row in
+                    let start = max(0, (row.startMs - call.startTs) * 16)
+                    return CallPlaybackChunk(relativePath: row.relativePath, startSample: start,
+                        endSample: start + row.endSample - row.startSample, bytes: row.bytes)
+                }
+            }
+            return CallConversationAudioSnapshot(callID: callID, mediaGeneration: call.mediaGeneration,
+                durationSeconds: max(0, Double((call.endTs ?? call.startTs) - call.startTs) / 1_000),
+                microphone: chunks(.me), system: chunks(.system))
+        }
+    }
+
+    func conversationSelection(callID: Int64) async throws -> CallConversationSelection {
+        try await database.pool.read { db in
+            guard let json = try String.fetchOne(db, sql: """
+                SELECT s.selectionJSON FROM call_conversation_settings s
+                JOIN calls c ON c.id = s.callId AND c.mediaGeneration = s.mediaGeneration
+                WHERE s.callId = ?
+                """, arguments: [callID]), let data = json.data(using: .utf8) else {
+                return CallConversationSelection()
+            }
+            return try JSONDecoder().decode(CallConversationSelection.self, from: data)
+        }
+    }
+
+    func knownSpeakers() async throws -> (speakers: [CallKnownSpeaker], selfName: String?) {
+        try await database.pool.read { db in
+            let rows = try CallSpeakerProfileRow.fetchAll(
                 db,
-                sql: """
-                    SELECT * FROM call_audio_chunks
-                    WHERE callId = ? AND mediaGeneration = ? AND source = ? AND finalized = 1
-                    ORDER BY startSample, epoch, sequence, id
-                    """,
-                arguments: [callID, call.mediaGeneration, source.rawValue]
-            ).map {
-                CallPlaybackChunk(
-                    relativePath: $0.relativePath,
-                    startSample: $0.startSample,
-                    endSample: $0.endSample,
-                    bytes: $0.bytes
+                sql: "SELECT * FROM call_speaker_profiles ORDER BY isSelf DESC, updatedAtMs DESC, displayName ASC"
+            )
+            let speakers = rows.map {
+                CallKnownSpeaker(
+                    displayName: $0.displayName,
+                    isSelf: $0.isSelf,
+                    hasVoiceprint: $0.embeddingBlob != nil
                 )
             }
+            let selfName = rows.first(where: \.isSelf)?.displayName
+            return (speakers, selfName)
         }
     }
 
@@ -400,6 +435,13 @@ actor CallEvidenceQueryService {
                        r.state AS revisionState,
                        ctx.title AS callTitle,
                        ctx.participantsJSON AS participantsJSON,
+                       (SELECT json_group_array(named.displayName)
+                        FROM (
+                            SELECT displayName FROM call_speaker_clusters
+                            WHERE revisionId = c.preferredSpeakerRevisionId
+                              AND displayName IS NOT NULL
+                            ORDER BY ordinal, id
+                        ) named) AS namedSpeakersJSON,
                        ctx.sourceAppName AS sourceAppName,
                        (SELECT COUNT(*) FROM call_bookmarks b WHERE b.callId = c.id) AS bookmarkCount,
                        sr.state AS speakerRevisionState,
@@ -409,7 +451,6 @@ actor CallEvidenceQueryService {
                 """
             if let normalizedQuery, !normalizedQuery.isEmpty {
                 guard !match.isEmpty else { return [] }
-                let metadataPattern = "%\(normalizedQuery.lowercased())%"
                 return try Row.fetchAll(
                     db,
                     sql: """
@@ -423,9 +464,14 @@ actor CallEvidenceQueryService {
                             LEFT JOIN call_context context_match ON context_match.callId = c.id
                             WHERE (
                                   c.id IN (SELECT call_id FROM transcript_hits)
-                                  OR LOWER(COALESCE(context_match.title, '')) LIKE ?
-                                  OR LOWER(COALESCE(context_match.participantsJSON, '')) LIKE ?
-                                  OR LOWER(COALESCE(context_match.sourceAppName, '')) LIKE ?
+                                  OR eye_icontains(COALESCE(context_match.title, ''), ?)
+                                  OR eye_icontains(COALESCE(context_match.participantsJSON, ''), ?)
+                                  OR eye_icontains(COALESCE(context_match.sourceAppName, ''), ?)
+                                  OR EXISTS (
+                                      SELECT 1 FROM call_speaker_clusters sc
+                                      WHERE sc.revisionId = c.preferredSpeakerRevisionId
+                                        AND eye_icontains(COALESCE(sc.displayName, ''), ?)
+                                  )
                                 )
                               AND c.startTs <= ?
                               AND COALESCE(c.endTs, c.startTs) >= ?
@@ -450,9 +496,10 @@ actor CallEvidenceQueryService {
                         """,
                     arguments: [
                         match,
-                        metadataPattern,
-                        metadataPattern,
-                        metadataPattern,
+                        normalizedQuery,
+                        normalizedQuery,
+                        normalizedQuery,
+                        normalizedQuery,
                         to,
                         from,
                         page.limit + 1,
@@ -697,18 +744,19 @@ actor CallEvidenceQueryService {
                 )
                 if let checkpointRevisionID {
                     revisionID = checkpointRevisionID
-                } else if let preferredRevisionID = call.preferredRevisionId,
-                          try String.fetchOne(
-                              db,
-                              sql: """
-                                  SELECT kind FROM call_transcript_revisions
-                                  WHERE id = ? AND callId = ? AND mediaGeneration = ?
-                                  """,
-                              arguments: [preferredRevisionID, callID, call.mediaGeneration]
-                          ) == CallTranscriptRevisionKind.final.rawValue {
-                    revisionID = preferredRevisionID
                 } else {
-                    revisionID = nil
+                    // A selected-conversation pass may cover only the middle of the Call.
+                    // Preserve older bookmarks using the saved final that covers their whole range.
+                    // A privacy mutation changes the generation, so old evidence cannot reappear.
+                    revisionID = try Int64.fetchOne(db, sql: """
+                        SELECT id FROM call_transcript_revisions
+                        WHERE callId = ? AND mediaGeneration = ? AND kind = ? AND state = ?
+                          AND logicalStartMs <= ? AND logicalEndMs >= ?
+                        ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, createdAtMs DESC, id DESC
+                        LIMIT 1
+                        """, arguments: [callID, call.mediaGeneration,
+                            CallTranscriptRevisionKind.final.rawValue, CallTranscriptRevisionState.ready.rawValue,
+                            bookmark.logicalStartMs, bookmark.logicalEndMs, call.preferredRevisionId ?? -1])
                 }
             }
             let revision = try revisionID.flatMap { try CallTranscriptRevisionRow.fetchOne(db, key: $0) }
@@ -979,7 +1027,17 @@ actor CallEvidenceQueryService {
         let speakerRevisionState = (row["speakerRevisionState"] as String?)
             .flatMap(CallSpeakerRevisionState.init(rawValue:))
         let status = status(call: call, finalJobState: finalJobState, preferredKind: revisionKind)
-        let participants = decodeParticipants(row["participantsJSON"] as String?)
+        let contextParticipants = decodeParticipants(row["participantsJSON"] as String?)
+        let namedSpeakers = decodeParticipants(row["namedSpeakersJSON"] as String?)
+        var participants: [String] = []
+        for candidate in contextParticipants + namedSpeakers {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  !participants.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+                continue
+            }
+            participants.append(trimmed)
+        }
         return CallEvidenceSummary(
             callId: CallEvidenceIdentifier.call(id),
             startTs: call.startTs,

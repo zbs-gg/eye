@@ -196,6 +196,9 @@ final class AIProviderStore {
             settings = Self.migrateLegacy(from: persistedDefaults) ?? AIProviderSettings()
             persist()
         }
+        if settings.retireLocalGenerativeProviders() {
+            persist()
+        }
         let keyLookup = storedKeyExists ?? { provider in
             guard let account = provider.keychainAccount else { return false }
             return !(resolvedCredentialStore.get(account) ?? "").isEmpty

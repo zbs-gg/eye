@@ -46,8 +46,8 @@ struct ClaudeCodeFileIdentity: Sendable, Equatable {
 }
 
 enum ClaudeCodeSecurityPolicy {
-    static let allowedVersion = "2.1.232"
-    static let allowedSHA256 = "7b39c1588df919d001dea3ffd5651adb682f2451b5a0e18d42d4233296b53cc7"
+    static let allowedVersion = "2.1.248"
+    static let allowedSHA256 = "a3f276daa51919f378bcd797d44f8e3d09653c2858123157d272de38952efeef"
     static let signingIdentifier = "com.anthropic.claude-code"
     static let teamIdentifier = "Q6L2SF6YDW"
     static let maximumInputBytes = 2 * 1_024 * 1_024
@@ -156,8 +156,8 @@ struct SystemClaudeCodeExecutableInspector: ClaudeCodeExecutableInspecting {
     }
 
     /// The official standalone installer uses a version-named executable
-    /// (`.../versions/2.1.232`); packaged layouts may use
-    /// `.../2.1.232/claude`. Identity/hash/signature checks still pin the exact
+    /// (`.../versions/2.1.248`); packaged layouts may use
+    /// `.../2.1.248/claude`. Identity/hash/signature checks still pin the exact
     /// artifact after this layout-only extraction.
     static func releaseVersion(at canonicalURL: URL) -> String {
         canonicalURL.lastPathComponent == "claude"

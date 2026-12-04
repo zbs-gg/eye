@@ -28,6 +28,8 @@ final class AskStore {
     @ObservationIgnored private let service: any AskAnswering
     @ObservationIgnored private let readiness: any AskReadinessProviding
     @ObservationIgnored private let workspace: WorkspaceStore?
+    @ObservationIgnored private let fixedScope: AskScopeSnapshot?
+    @ObservationIgnored private let limits: AskGenerationLimits
     @ObservationIgnored private let onQuestionSent: @MainActor @Sendable () -> Void
     @ObservationIgnored private var activeRequestID: UUID?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
@@ -36,11 +38,15 @@ final class AskStore {
         service: any AskAnswering,
         readiness: any AskReadinessProviding,
         workspace: WorkspaceStore? = nil,
+        fixedScope: AskScopeSnapshot? = nil,
+        limits: AskGenerationLimits = .default,
         onQuestionSent: @escaping @MainActor @Sendable () -> Void = {}
     ) {
         self.service = service
         self.readiness = readiness
         self.workspace = workspace
+        self.fixedScope = fixedScope
+        self.limits = limits
         self.onQuestionSent = onQuestionSent
     }
 
@@ -55,20 +61,20 @@ final class AskStore {
     /// Compatibility-only stores without a workspace retain legacy all-history.
     /// The application always injects its single WorkspaceStore.
     var currentScope: AskScopeSnapshot {
-        workspace?.captureAskScope() ?? .allHistory
+        fixedScope ?? workspace?.captureAskScope() ?? .allHistory
     }
 
     /// Truthful copy for the currently authorized Ask selection. Cloud is
     /// described as cloud even if another provider happened to be local before.
     var executionDisclosure: String {
         guard let execution = readiness.currentAskExecutionContext() else {
-            return String(localized: "Add AI before asking your history.")
+            return String(localized: "Search stays on this Mac and always returns the closest recorded moments.")
         }
         if execution.executedLocally {
-            return String(localized: "Answers with \(execution.selection.modelID) stay on this Mac.")
+            return String(localized: "Search and answers stay on this Mac.")
         }
         let recipient = execution.recipientDisclosure ?? execution.selection.providerID
-        return String(localized: "History excerpts are sent to \(recipient) for answers from \(execution.selection.modelID).")
+        return String(localized: "Only relevant text excerpts are sent to \(recipient) for the generated answer.")
     }
 
     func send() {
@@ -83,11 +89,7 @@ final class AskStore {
             onQuestionSent()
             return
         }
-        guard let execution = readiness.currentAskExecutionContext() else {
-            // U4 presents Add AI from this state. Keep both the draft and the
-            // workspace scope untouched while setup opens or is dismissed.
-            return
-        }
+        let execution = readiness.currentAskExecutionContext()
 
         input = ""
         messages.append(Message(role: .user, text: question, scope: scope))
@@ -107,19 +109,43 @@ final class AskStore {
             }
 
             do {
-                let answer = try await service.answer(
-                    question: question,
-                    scope: scope,
-                    execution: execution,
-                    requestID: requestID,
-                    limits: .default
-                )
-                guard self.mayPaint(requestID: requestID, execution: execution) else {
-                    return
+                let answer: AskService.Answer
+                if let execution {
+                    do {
+                        answer = try await service.answer(
+                            question: question,
+                            scope: scope,
+                            execution: execution,
+                            requestID: requestID,
+                            limits: self.limits
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Provider state is an enhancement, never a gate in
+                        // front of the user's own local history.
+                        answer = try await service.search(
+                            question: question,
+                            scope: scope,
+                            requestID: requestID,
+                            limits: self.limits
+                        )
+                    }
+                } else {
+                    answer = try await service.search(
+                        question: question,
+                        scope: scope,
+                        requestID: requestID,
+                        limits: self.limits
+                    )
                 }
-                if let provenance = answer.provenance,
-                   !Self.provenance(provenance, matches: execution) {
-                    return
+                guard self.activeRequestID == requestID else { return }
+                if let provenance = answer.provenance {
+                    guard let execution,
+                          self.mayPaint(requestID: requestID, execution: execution),
+                          Self.provenance(provenance, matches: execution) else {
+                        return
+                    }
                 }
                 self.messages.append(Message(
                     role: .assistant,
@@ -134,9 +160,7 @@ final class AskStore {
             } catch is CancellationError {
                 return
             } catch {
-                guard self.mayPaint(requestID: requestID, execution: execution) else {
-                    return
-                }
+                guard self.activeRequestID == requestID else { return }
                 let message = (error as? LocalizedError)?.errorDescription
                     ?? String(localized: "The selected model could not answer.")
                 self.messages.append(Message(

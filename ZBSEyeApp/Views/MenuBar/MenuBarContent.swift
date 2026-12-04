@@ -56,7 +56,7 @@ struct MenuBarContent: View {
             Button(recordingButtonTitle) {
                 env.recording.toggle()
             }
-            .help("Automatic Calls stay armed until Audio is Off or privacy pause is active.")
+            .help("Pausing Timeline does not stop automatic Calls. Choose Don’t record in the Call recording control or use privacy pause to stop them.")
             if env.recording.pausedUntil == nil {
                 // Privacy pause remains available when Timeline capture is already off: automatic
                 // Calls are intentionally independent of the Timeline Record/Pause control.

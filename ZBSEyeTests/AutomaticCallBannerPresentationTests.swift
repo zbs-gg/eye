@@ -42,6 +42,38 @@ final class AutomaticCallBannerPresentationTests: XCTestCase {
         XCTAssertEqual(state.neverAutoRecordActionTitle, "Never auto-record ChatGPT")
     }
 
+    func testDismissingStartedNoticeDoesNotHideLaterPrivacyStates() {
+        let started = AutomaticCallBannerState(
+            phase: .started,
+            callID: 42,
+            deadline: nil
+        )
+        XCTAssertFalse(
+            AutomaticCallBannerPresentationVisibility.isVisible(
+                state: started,
+                dismissedStartedCallID: 42
+            )
+        )
+
+        let ending = AutomaticCallBannerState(
+            phase: .endingGrace,
+            callID: 42,
+            deadline: Date(timeIntervalSince1970: 30)
+        )
+        XCTAssertTrue(
+            AutomaticCallBannerPresentationVisibility.isVisible(
+                state: ending,
+                dismissedStartedCallID: 42
+            )
+        )
+        XCTAssertTrue(
+            AutomaticCallBannerPresentationVisibility.isVisible(
+                state: started,
+                dismissedStartedCallID: 43
+            )
+        )
+    }
+
     func testNeverAutoRecordConfirmationUsesAnImmutableCallAndAppSnapshot() throws {
         let state = AutomaticCallBannerState(
             phase: .started,

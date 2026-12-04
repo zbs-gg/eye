@@ -28,6 +28,15 @@ enum CallRecordingMode: String, CaseIterable, Codable, Sendable, Equatable {
     case audio
     case audioVideo = "audio_video"
 
+    /// Local Mac capture is audio-only while screen-video capture is disabled to
+    /// avoid ScreenCaptureKit contention. `audioVideo` remains decodable for
+    /// existing recordings and future remote/bot imports.
+    static let availableLocalModes: [CallRecordingMode] = [.off, .audio]
+
+    var sanitizedForLocalCapture: CallRecordingMode {
+        self == .audioVideo ? .audio : self
+    }
+
     var label: String {
         switch self {
         case .off: String(localized: "Don't record")
@@ -73,6 +82,11 @@ final class AudioSettingsStore {
     /// restarts when only video is toggled.
     var callRecordingMode: CallRecordingMode {
         didSet {
+            let sanitized = callRecordingMode.sanitizedForLocalCapture
+            if callRecordingMode != sanitized {
+                callRecordingMode = sanitized
+                return
+            }
             guard callRecordingMode != oldValue else { return }
             defaults.set(callRecordingMode.rawValue, forKey: Self.callRecordingModeKey)
             onCallRecordingModeChanged?(callRecordingMode)
@@ -231,7 +245,11 @@ final class AudioSettingsStore {
         migrationNudgeSeen = d.bool(forKey: Self.nudgeKey)
         if let raw = d.string(forKey: Self.callRecordingModeKey),
            let persisted = CallRecordingMode(rawValue: raw) {
-            callRecordingMode = persisted
+            let sanitized = persisted.sanitizedForLocalCapture
+            callRecordingMode = sanitized
+            if sanitized != persisted {
+                d.set(sanitized.rawValue, forKey: Self.callRecordingModeKey)
+            }
         } else {
             // Preserve an explicit old Audio Off. Both former recording modes
             // become audio-only; an upgrade never enables video silently.

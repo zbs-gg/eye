@@ -168,6 +168,78 @@ final class AskDatabaseRetrievalTests: XCTestCase {
         XCTAssertEqual(filters.limit, 4)
     }
 
+    func testCallScopedRetrievalReturnsSpeakerAttributedTurnsWithoutRunningGlobalSearch() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.remove() }
+        let repo = CallRepository(database: fixture.db)
+        try await repo.saveSelfSpeakerName("Никита", nowMs: 100)
+        let call = try await repo.createCall(startedAtMs: 10_000, idempotencyKey: "ask-call")
+        let callID = try XCTUnwrap(call.id)
+        try await repo.renameCall(callID: callID, title: "Build Vision Sync", nowMs: 200)
+        _ = try await repo.endCall(
+            callID: callID,
+            idempotencyKey: "ask-call-end",
+            endedAtMs: 40_000
+        )
+        let claimed = try await repo.claimNextTranscriptJob(nowMs: 40_020)
+        let jobID = try XCTUnwrap(claimed?.id)
+        let commit = try await repo.commitTranscriptJob(
+            jobID: jobID,
+            segments: [
+                .init(source: .me, startMs: 11_000, endMs: 15_000, text: "Обсудим бюджет 160 тысяч"),
+                .init(source: .system, startMs: 25_000, endMs: 30_000, text: "Да, согласен по срокам"),
+            ],
+            language: "ru",
+            engine: "whisper.cpp",
+            modelRevision: "test",
+            degraded: false,
+            nowMs: 40_030
+        )
+        let pendingSpeaker = try await repo.beginInitialSpeakerRevision(
+            callID: callID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: commit.preferredRevisionID,
+            engine: "FluidAudio",
+            modelRevision: "test",
+            nowMs: 40_100
+        )
+        _ = try await repo.completeInitialSpeakerRevision(
+            revisionID: try XCTUnwrap(pendingSpeaker.id),
+            callID: callID,
+            mediaGeneration: 0,
+            expectedTranscriptRevisionID: commit.preferredRevisionID,
+            clusters: [
+                .init(
+                    clusterKey: "me:S1",
+                    displayName: nil,
+                    namingProvenance: .anonymous,
+                    intervals: [.init(source: .me, startMs: 11_000, endMs: 15_000)]
+                ),
+                .init(
+                    clusterKey: "system:S1",
+                    displayName: "Рома",
+                    namingProvenance: .manual,
+                    intervals: [.init(source: .system, startMs: 25_000, endMs: 30_000)]
+                ),
+            ],
+            nowMs: 40_200
+        )
+
+        let search = RecordingAskSearch(hits: [])
+        let retrieval = AskDatabaseRetrieval(search: search, db: fixture.db)
+        let evidence = try await retrieval.retrieve(
+            question: "Что решили по бюджету?",
+            scope: AskScopeSnapshot.forCall(id: callID, title: "Build Vision Sync"),
+            limit: 10
+        )
+
+        let searchCallCount = await search.callCount()
+        XCTAssertEqual(searchCallCount, 0)
+        XCTAssertEqual(evidence.count, 1)
+        XCTAssertTrue(evidence[0].text.contains("[00:01] Никита: Обсудим бюджет 160 тысяч"))
+        XCTAssertTrue(evidence[0].text.contains("[00:15] Рома: Да, согласен по срокам"))
+    }
+
     private func makeFixture() throws -> DatabaseFixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("zbseye-ask-retrieval-\(UUID().uuidString)")

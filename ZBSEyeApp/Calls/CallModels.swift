@@ -254,8 +254,95 @@ struct CallSpeakerClusterRow: Codable, FetchableRecord, MutablePersistableRecord
     var clusterKey: String
     var displayName: String?
     var namingProvenance: CallSpeakerNamingProvenance
+    var embeddingBlob: Data? = nil
 
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
+struct CallSpeakerProfileRow: Codable, FetchableRecord, MutablePersistableRecord, Sendable, Equatable {
+    static let databaseTableName = "call_speaker_profiles"
+
+    var id: Int64?
+    var displayName: String
+    var isSelf: Bool
+    var embeddingBlob: Data?
+    var sampleCount: Int
+    var createdAtMs: Int64
+    var updatedAtMs: Int64
+
+    mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
+}
+
+struct CallKnownSpeaker: Codable, Sendable, Equatable, Identifiable {
+    var id: String { displayName.lowercased() }
+    let displayName: String
+    let isSelf: Bool
+    let hasVoiceprint: Bool
+}
+
+enum SpeakerEmbeddingCodec {
+    static let minimumDimension = 64
+    static let maximumDimension = 1_024
+
+    static func encode(_ values: [Float]) -> Data? {
+        guard (minimumDimension...maximumDimension).contains(values.count),
+              values.allSatisfy(\.isFinite) else { return nil }
+        let normSquared = values.reduce(Float(0)) { $0 + $1 * $1 }
+        guard normSquared > 1e-8 else { return nil }
+        let invNorm = 1.0 / sqrt(normSquared)
+        var data = Data(capacity: values.count * MemoryLayout<UInt32>.size)
+        for value in values {
+            var bits = (value * invNorm).bitPattern.littleEndian
+            withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+        }
+        return data
+    }
+
+    static func decode(_ data: Data?) -> [Float]? {
+        guard let data,
+              data.count >= minimumDimension * 4,
+              data.count <= maximumDimension * 4,
+              data.count.isMultiple(of: 4) else { return nil }
+        let count = data.count / 4
+        var values = [Float]()
+        values.reserveCapacity(count)
+        var index = data.startIndex
+        for _ in 0..<count {
+            let b0 = UInt32(data[index])
+            let b1 = UInt32(data[data.index(index, offsetBy: 1)]) << 8
+            let b2 = UInt32(data[data.index(index, offsetBy: 2)]) << 16
+            let b3 = UInt32(data[data.index(index, offsetBy: 3)]) << 24
+            let value = Float(bitPattern: b0 | b1 | b2 | b3)
+            guard value.isFinite else { return nil }
+            values.append(value)
+            index = data.index(index, offsetBy: 4)
+        }
+        let normSquared = values.reduce(Float(0)) { $0 + $1 * $1 }
+        guard normSquared > 1e-8 else { return nil }
+        let invNorm = 1.0 / sqrt(normSquared)
+        return values.map { $0 * invNorm }
+    }
+
+    static func cosineSimilarity(_ lhs: [Float], _ rhs: [Float]) -> Float? {
+        guard lhs.count == rhs.count, !lhs.isEmpty else { return nil }
+        var dot: Float = 0
+        for i in lhs.indices { dot += lhs[i] * rhs[i] }
+        return dot.isFinite ? dot : nil
+    }
+
+    static func blend(existing: Data?, sampleCount: Int, incoming: Data) -> (Data, Int)? {
+        guard let incomingVec = decode(incoming) else { return nil }
+        guard let existingVec = decode(existing),
+              existingVec.count == incomingVec.count,
+              sampleCount > 0 else {
+            guard let normalized = encode(incomingVec) else { return nil }
+            return (normalized, 1)
+        }
+        let weight = Float(min(sampleCount, 10))
+        let combined = zip(existingVec, incomingVec).map { $0 * weight + $1 }
+        guard let encoded = encode(combined) else { return nil }
+        return (encoded, sampleCount + 1)
+    }
 }
 
 struct CallSpeakerIntervalRow: Codable, FetchableRecord, MutablePersistableRecord, Sendable, Equatable {
@@ -283,6 +370,21 @@ struct CallSpeakerClusterDraft: Sendable, Equatable {
     let displayName: String?
     let namingProvenance: CallSpeakerNamingProvenance
     let intervals: [CallSpeakerIntervalDraft]
+    let embeddingBlob: Data?
+
+    init(
+        clusterKey: String,
+        displayName: String?,
+        namingProvenance: CallSpeakerNamingProvenance,
+        intervals: [CallSpeakerIntervalDraft],
+        embeddingBlob: Data? = nil
+    ) {
+        self.clusterKey = clusterKey
+        self.displayName = displayName
+        self.namingProvenance = namingProvenance
+        self.intervals = intervals
+        self.embeddingBlob = embeddingBlob
+    }
 }
 
 struct CallTranscriptSpeakerAlignment: Sendable, Equatable {
@@ -415,6 +517,7 @@ struct CallBookmarkRow: Codable, FetchableRecord, MutablePersistableRecord, Send
 }
 
 struct CallTranscriptJobRow: Codable, FetchableRecord, MutablePersistableRecord, Sendable, Equatable {
+    var conversationSource: String? = nil
     static let databaseTableName = "call_transcript_jobs"
 
     var id: Int64?

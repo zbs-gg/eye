@@ -3,6 +3,7 @@ import SwiftUI
 struct CallsLibraryView: View {
     @Environment(AppEnvironment.self) private var env
     @Bindable var store: CallsStore
+    @State private var showingAppExclusions = false
 
     var body: some View {
         NavigationStack {
@@ -13,9 +14,49 @@ struct CallsLibraryView: View {
                     placement: .toolbar,
                     prompt: "Search calls, people, apps, and transcripts"
                 )
+                .toolbar {
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        if env.calls.isActive {
+                            Button(role: .destructive) {
+                                env.calls.end()
+                            } label: {
+                                Label("End call", systemImage: "stop.circle.fill")
+                            }
+                        } else {
+                            Button {
+                                env.calls.start(mode: .audio)
+                            } label: {
+                                Label("Record call", systemImage: "mic.badge.plus")
+                            }
+                            .disabled(env.storageSettings.relocationInProgress)
+                        }
+
+                        Menu {
+                            Toggle(
+                                "Auto-record calls",
+                                isOn: Binding(
+                                    get: { env.audioSettings.callRecordingMode != .off },
+                                    set: { enabled in
+                                        env.audioSettings.callRecordingMode = enabled ? .audio : .off
+                                    }
+                                )
+                            )
+                            Divider()
+                            Button("App exclusions…") {
+                                showingAppExclusions = true
+                            }
+                        } label: {
+                            Label("Call settings", systemImage: "slider.horizontal.3")
+                        }
+                    }
+                }
+                .sheet(isPresented: $showingAppExclusions) {
+                    AppExclusionsSheet()
+                }
                 .navigationDestination(isPresented: detailPresented) {
                     if let callID = store.selectedCallID {
                         CallDetailView(callID: callID)
+                            .id(callID)
                     }
                 }
         }
@@ -185,6 +226,9 @@ private struct CallLibraryRow: View {
     private var displayTitle: String {
         if let title = call.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             return title
+        }
+        if let source = call.sourceApp?.trimmingCharacters(in: .whitespacesAndNewlines), !source.isEmpty {
+            return "\(source) · \(date)"
         }
         return String(localized: "Call · \(date)")
     }

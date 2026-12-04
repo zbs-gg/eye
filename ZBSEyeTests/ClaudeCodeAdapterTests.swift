@@ -11,10 +11,10 @@ final class ClaudeCodeAdapterTests: XCTestCase {
     )
 
     func testQualifiedReleasePinIsExact() {
-        XCTAssertEqual(ClaudeCodeSecurityPolicy.allowedVersion, "2.1.232")
+        XCTAssertEqual(ClaudeCodeSecurityPolicy.allowedVersion, "2.1.248")
         XCTAssertEqual(
             ClaudeCodeSecurityPolicy.allowedSHA256,
-            "7b39c1588df919d001dea3ffd5651adb682f2451b5a0e18d42d4233296b53cc7"
+            "a3f276daa51919f378bcd797d44f8e3d09653c2858123157d272de38952efeef"
         )
     }
 
@@ -22,7 +22,7 @@ final class ClaudeCodeAdapterTests: XCTestCase {
         let accepted = ClaudeCodeExecutableIdentity(
             canonicalURL: URL(fileURLWithPath: "/trusted/claude"),
             fileIdentity: .fixture(),
-            version: "2.1.232",
+            version: "2.1.248",
             sha256: ClaudeCodeSecurityPolicy.allowedSHA256,
             signingIdentifier: ClaudeCodeSecurityPolicy.signingIdentifier,
             teamIdentifier: ClaudeCodeSecurityPolicy.teamIdentifier,
@@ -52,13 +52,13 @@ final class ClaudeCodeAdapterTests: XCTestCase {
     func testOfficialStandaloneInstallDerivesVersionFromCanonicalExecutableName() {
         XCTAssertEqual(
             SystemClaudeCodeExecutableInspector.releaseVersion(
-                at: URL(fileURLWithPath: "/Users/test/.local/share/claude/versions/2.1.232")
+                at: URL(fileURLWithPath: "/Users/test/.local/share/claude/versions/2.1.248")
             ),
             ClaudeCodeSecurityPolicy.allowedVersion
         )
         XCTAssertEqual(
             SystemClaudeCodeExecutableInspector.releaseVersion(
-                at: URL(fileURLWithPath: "/opt/claude/2.1.232/claude")
+                at: URL(fileURLWithPath: "/opt/claude/2.1.248/claude")
             ),
             ClaudeCodeSecurityPolicy.allowedVersion
         )
@@ -654,7 +654,7 @@ private struct FixedClaudeInspector: ClaudeCodeExecutableInspecting {
     static let identity = ClaudeCodeExecutableIdentity(
         canonicalURL: URL(fileURLWithPath: "/trusted/claude"),
         fileIdentity: .fixture(),
-        version: "2.1.232",
+        version: "2.1.248",
         sha256: ClaudeCodeSecurityPolicy.allowedSHA256,
         signingIdentifier: ClaudeCodeSecurityPolicy.signingIdentifier,
         teamIdentifier: ClaudeCodeSecurityPolicy.teamIdentifier,

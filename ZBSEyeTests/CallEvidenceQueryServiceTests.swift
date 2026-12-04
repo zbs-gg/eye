@@ -2,6 +2,47 @@ import GRDB
 import XCTest
 
 final class CallEvidenceQueryServiceTests: XCTestCase {
+    func testBookmarkOutsideRetranscribedConversationKeepsOriginalEvidence() async throws {
+        let fixture = try QueryFixture()
+        let call = try await fixture.repository.createCall(startedAtMs: 1_000, idempotencyKey: "scoped-call")
+        let callID = try XCTUnwrap(call.id)
+        let outside = try await fixture.repository.createBookmark(callID: callID, idempotencyKey: "outside",
+            acceptedAtMs: 2_500, meIngressTarget: nil, systemIngressTarget: nil,
+            logicalStartMs: 1_000, logicalEndMs: 2_500, contextStartMs: 1_000)
+        let inside = try await fixture.repository.createBookmark(callID: callID, idempotencyKey: "inside",
+            acceptedAtMs: 8_000, meIngressTarget: nil, systemIngressTarget: nil,
+            logicalStartMs: 7_000, logicalEndMs: 8_000, contextStartMs: 7_000)
+        _ = try await fixture.repository.endCall(callID: callID, idempotencyKey: "end", endedAtMs: 11_000)
+        let claimed = try await fixture.repository.claimNextTranscriptJob(nowMs: 11_001)
+        let jobID = try XCTUnwrap(claimed?.id)
+        let original = try await fixture.repository.commitTranscriptJob(jobID: jobID,
+            segments: [segment(.system, 1_100, 2_000, "Original introduction"),
+                       segment(.system, 7_100, 7_900, "Original meeting")],
+            language: "en", engine: "fixture", modelRevision: "v1", degraded: false, nowMs: 11_100)
+        try await fixture.repository.saveConversationSelection(callID: callID, mediaGeneration: 0,
+            selection: .init(startSeconds: 5, endSeconds: 9, source: .system))
+        try await fixture.repository.reprocessFinalTranscript(callID: callID, nowMs: 12_000)
+        _ = try await fixture.repository.claimNextTranscriptJob(nowMs: 12_001)
+        let replacement = try await fixture.repository.commitTranscriptJob(jobID: jobID,
+            segments: [segment(.system, 7_100, 7_900, "Improved meeting")],
+            language: "en", engine: "fixture", modelRevision: "v2", degraded: false, nowMs: 12_100)
+        let oldBookmark = try await fixture.service.transcript(callID: callID, selector: .bookmark,
+            bookmarkID: try XCTUnwrap(outside.bookmark.id))
+        XCTAssertEqual(oldBookmark.revision?.revisionId, CallEvidenceIdentifier.revision(original.preferredRevisionID))
+        XCTAssertEqual(oldBookmark.segments.map(\.text), ["Original introduction"])
+        let newBookmark = try await fixture.service.transcript(callID: callID, selector: .bookmark,
+            bookmarkID: try XCTUnwrap(inside.bookmark.id))
+        XCTAssertEqual(newBookmark.revision?.revisionId, CallEvidenceIdentifier.revision(replacement.preferredRevisionID))
+        XCTAssertEqual(newBookmark.segments.map(\.text), ["Improved meeting"])
+        try await fixture.database.pool.write { db in
+            try db.execute(sql: "UPDATE calls SET preferredRevisionId = NULL, mediaGeneration = 1 WHERE id = ?", arguments: [callID])
+        }
+        let afterPrivacyEdit = try await fixture.service.transcript(callID: callID, selector: .bookmark,
+            bookmarkID: try XCTUnwrap(outside.bookmark.id))
+        XCTAssertNil(afterPrivacyEdit.revision, "Never revive transcript evidence from an earlier media generation")
+        XCTAssertTrue(afterPrivacyEdit.segments.isEmpty)
+    }
+
     func testReadsOneEnvelopeAndBoundsTranscriptPages() async throws {
         let fixture = try QueryFixture()
         let call = try await fixture.repository.createCall(

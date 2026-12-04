@@ -9,249 +9,201 @@ struct CallPlaybackChunk: Sendable, Equatable {
     let bytes: Int64
 }
 
-/// Streams one ten-second PCM spool chunk at a time. Playback never builds a
-/// whole-call Float array or a second retained media file, so a two-hour call
-/// remains bounded and stopping playback releases private bytes immediately.
-@MainActor
-@Observable
+/// The transport and exports use the same original-Call clock and bounded PCM reader.
+/// Every asynchronous load/callback is fenced so Stop or a new selection cannot resurrect audio.
+@MainActor @Observable
 final class CallPlaybackStore {
     private(set) var isPlaying = false
-    private(set) var source: CallAudioSource?
+    private(set) var isPreparing = false
+    private(set) var positionSeconds: Double = 0
     private(set) var errorMessage: String?
+    private(set) var conversationSource: CallConversationSource = .combined
+    private(set) var rate: Float = 1
+    var source: CallAudioSource? {
+        conversationSource == .microphone ? .me : conversationSource == .system ? .system : nil
+    }
 
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private let player = AVAudioPlayerNode()
-    @ObservationIgnored private var items: [Item] = []
-    @ObservationIgnored private var itemIndex = 0
-    @ObservationIgnored private var spoolRoot: SecureCallSpoolRoot?
+    @ObservationIgnored private let timePitch = AVAudioUnitTimePitch()
+    @ObservationIgnored private var generation: UInt64 = 0
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var reader: CallConversationAudioReader?
+    @ObservationIgnored private var nextSample: Int64 = 0
+    @ObservationIgnored private var endSample: Int64 = 0
+    @ObservationIgnored private var baseSeconds: Double = 0
+    @ObservationIgnored private var activeCallID: Int64?
 
-    private enum Item {
-        case silence(Int)
-        case chunk(CallPlaybackChunk, offsetBytes: Int64, byteCount: Int)
+    func play(callID: Int64, source: CallConversationSource, startSeconds: Double,
+              endSeconds: Double, service: CallEvidenceQueryService, mediaRoot: URL) {
+        stop()
+        guard startSeconds.isFinite, endSeconds.isFinite, endSeconds > startSeconds else { return }
+        let fence = generation
+        isPreparing = true
+        errorMessage = nil
+        conversationSource = source
+        activeCallID = callID
+        positionSeconds = max(0, startSeconds)
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let snapshot = try await service.conversationAudio(callID: callID)
+                try Task.checkCancellation()
+                guard self.generation == fence else { return }
+                guard min(endSeconds, snapshot.durationSeconds) > max(0, startSeconds) else {
+                    throw CallConversationAudioError.invalidRange
+                }
+                let range = max(0, startSeconds)...min(endSeconds, snapshot.durationSeconds)
+                let reader = CallConversationAudioReader(snapshot: snapshot, root: try SecureCallSpoolRoot(root: mediaRoot))
+                guard range.upperBound > range.lowerBound, reader.hasAudio(in: range, source: source) else {
+                    throw CallConversationAudioError.noAudio
+                }
+                self.reader = reader
+                self.baseSeconds = range.lowerBound
+                self.nextSample = Int64(range.lowerBound * 16_000)
+                self.endSample = Int64(range.upperBound * 16_000)
+                try self.startEngine()
+                try await self.scheduleNext(fence: fence)
+                guard self.generation == fence, !Task.isCancelled else { return }
+                self.isPreparing = false
+                self.isPlaying = true
+                self.player.play()
+                self.trackProgress(fence: fence)
+            } catch {
+                guard self.generation == fence else { return }
+                self.stop()
+                if !(error is CancellationError) { self.errorMessage = error.localizedDescription }
+            }
+        }
     }
 
-    func toggle(
-        callID: Int64,
-        source requestedSource: CallAudioSource,
-        service: CallEvidenceQueryService,
-        mediaRoot: URL
-    ) {
-        if source == requestedSource, !items.isEmpty {
-            if isPlaying {
-                player.pause()
-                isPlaying = false
-            } else {
-                player.play()
-                isPlaying = true
-            }
+    func toggleConversation(callID: Int64, source: CallConversationSource,
+                            range: ClosedRange<Double>, service: CallEvidenceQueryService, mediaRoot: URL) {
+        if isPreparing { stop(); return }
+        if activeCallID == callID, isPlaying {
+            updatePosition()
+            player.pause()
+            isPlaying = false
             return
         }
-        stop()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let chunks = try await service.playbackChunks(callID: callID, source: requestedSource)
-                guard !chunks.isEmpty else {
-                    self.errorMessage = "This source has no playable audio."
-                    return
-                }
-                self.spoolRoot = try SecureCallSpoolRoot(root: mediaRoot)
-                self.source = requestedSource
-                self.items = Self.makeItems(chunks, sampleRange: nil)
-                try self.startEngine()
-                self.scheduleNext()
-                self.player.play()
-                self.isPlaying = true
-            } catch {
-                self.stop()
-                self.errorMessage = error.localizedDescription
-            }
+        if activeCallID == callID, conversationSource == source, let reader,
+           abs(Double(endSample) / 16_000 - min(range.upperBound, reader.snapshot.durationSeconds)) < 0.001 {
+            player.play()
+            isPlaying = true
+        } else {
+            let start = range.contains(positionSeconds) && positionSeconds < range.upperBound
+                ? positionSeconds : range.lowerBound
+            play(callID: callID, source: source, startSeconds: start,
+                 endSeconds: range.upperBound, service: service, mediaRoot: mediaRoot)
         }
     }
 
-    func playRange(
-        callID: Int64,
-        source requestedSource: CallAudioSource,
-        startSeconds: Double,
-        endSeconds: Double,
-        service: CallEvidenceQueryService,
-        mediaRoot: URL
-    ) {
-        let startSample = Int64(max(0, startSeconds) * 16_000)
-        let endSample = Int64(max(startSeconds, endSeconds) * 16_000)
-        guard endSample > startSample else { return }
+    func seek(to seconds: Double, callID: Int64, source: CallConversationSource,
+              range: ClosedRange<Double>, service: CallEvidenceQueryService, mediaRoot: URL,
+              startPlaying: Bool = false) {
+        let resume = isPlaying || startPlaying
         stop()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let chunks = try await service.playbackChunks(callID: callID, source: requestedSource)
-                let rangeItems = Self.makeItems(chunks, sampleRange: startSample..<endSample)
-                guard !rangeItems.isEmpty else {
-                    self.errorMessage = String(localized: "The selected range has no playable audio on this source.")
-                    return
-                }
-                self.spoolRoot = try SecureCallSpoolRoot(root: mediaRoot)
-                self.source = requestedSource
-                self.items = rangeItems
-                try self.startEngine()
-                self.scheduleNext()
-                self.player.play()
-                self.isPlaying = true
-            } catch {
-                self.stop()
-                self.errorMessage = error.localizedDescription
-            }
+        positionSeconds = min(range.upperBound, max(range.lowerBound, seconds))
+        if resume, positionSeconds < range.upperBound {
+            play(callID: callID, source: source, startSeconds: positionSeconds,
+                 endSeconds: range.upperBound, service: service, mediaRoot: mediaRoot)
         }
+    }
+
+    func setRate(_ newRate: Float) {
+        rate = min(2, max(0.5, newRate))
+        timePitch.rate = rate
+    }
+
+    func toggle(callID: Int64, source: CallAudioSource, service: CallEvidenceQueryService, mediaRoot: URL) {
+        let mode: CallConversationSource = source == .me ? .microphone : .system
+        toggleConversation(callID: callID, source: mode, range: 0...Double.greatestFiniteMagnitude,
+                           service: service, mediaRoot: mediaRoot)
+    }
+
+    func playRange(callID: Int64, source: CallAudioSource, startSeconds: Double, endSeconds: Double,
+                   service: CallEvidenceQueryService, mediaRoot: URL) {
+        play(callID: callID, source: source == .me ? .microphone : .system,
+             startSeconds: startSeconds, endSeconds: endSeconds, service: service, mediaRoot: mediaRoot)
     }
 
     func stop() {
+        generation &+= 1
+        loadTask?.cancel(); loadTask = nil
+        progressTask?.cancel(); progressTask = nil
         player.stop()
         engine.stop()
-        engine.reset()
-        items.removeAll(keepingCapacity: false)
-        itemIndex = 0
-        spoolRoot = nil
-        source = nil
+        reader = nil
+        activeCallID = nil
         isPlaying = false
+        isPreparing = false
     }
 
     private func startEngine() throws {
         if !engine.attachedNodes.contains(player) { engine.attach(player) }
-        let format = try Self.format()
+        if !engine.attachedNodes.contains(timePitch) { engine.attach(timePitch) }
         engine.disconnectNodeOutput(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.disconnectNodeOutput(timePitch)
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        engine.connect(player, to: timePitch, format: format)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+        timePitch.rate = rate
         engine.prepare()
         try engine.start()
     }
 
-    private func scheduleNext() {
-        guard itemIndex < items.count else {
-            isPlaying = false
-            return
-        }
-        do {
-            let buffer = try buffer(for: items[itemIndex])
-            itemIndex += 1
-            player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
-                Task { @MainActor in self?.scheduleNext() }
+    private func scheduleNext(fence: UInt64) async throws {
+        guard generation == fence, let reader, nextSample < endSample else { return }
+        let start = nextSample
+        let count = Int(min(Int64(CallConversationAudioReader.maximumBlockSamples), endSample - start))
+        nextSample += Int64(count)
+        let last = nextSample == endSample
+        let mode = conversationSource
+        let data = try await Task.detached(priority: .userInitiated) {
+            try reader.read(startSample: start, count: count, source: mode)
+        }.value
+        guard generation == fence, !Task.isCancelled else { return }
+        let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
+              let channel = buffer.floatChannelData?.pointee else { throw CallConversationAudioError.invalidPCM }
+        buffer.frameLength = AVAudioFrameCount(count)
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<count {
+                channel[i] = Float(Int16(bitPattern: UInt16(bytes[i * 2]) | UInt16(bytes[i * 2 + 1]) << 8)) / 32_768
             }
-        } catch {
-            errorMessage = error.localizedDescription
-            stop()
+        }
+        player.scheduleBuffer(buffer, completionCallbackType: last ? .dataPlayedBack : .dataConsumed) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.generation == fence else { return }
+                if last {
+                    self.positionSeconds = Double(self.endSample) / 16_000
+                    self.stop()
+                } else {
+                    do { try await self.scheduleNext(fence: fence) }
+                    catch {
+                        guard self.generation == fence else { return }
+                        self.stop()
+                        self.errorMessage = error.localizedDescription
+                    }
+                }
+            }
         }
     }
 
-    private func buffer(for item: Item) throws -> AVAudioPCMBuffer {
-        let sampleCount: Int
-        let data: Data?
-        switch item {
-        case let .silence(count):
-            sampleCount = count
-            data = nil
-        case let .chunk(chunk, offsetBytes, byteCount):
-            guard let spoolRoot,
-                  offsetBytes >= 0,
-                  byteCount > 0,
-                  byteCount <= 2 * 160_000,
-                  byteCount.isMultiple(of: 2),
-                  offsetBytes + Int64(byteCount) <= chunk.bytes else {
-                throw CallPlaybackError.unsafePath
+    private func trackProgress(fence: UInt64) {
+        progressTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.generation == fence, !Task.isCancelled else { return }
+                if self.isPlaying { self.updatePosition() }
             }
-            let loaded = try spoolRoot.readRange(
-                relativePath: chunk.relativePath,
-                offset: offsetBytes,
-                byteCount: byteCount
-            )
-            guard loaded.count == byteCount else { throw CallPlaybackError.shortRead }
-            sampleCount = loaded.count / 2
-            data = loaded
         }
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: try Self.format(),
-            frameCapacity: AVAudioFrameCount(sampleCount)
-        ), let channel = buffer.int16ChannelData?.pointee else {
-            throw CallPlaybackError.invalidFormat
-        }
-        buffer.frameLength = AVAudioFrameCount(sampleCount)
-        if let data {
-            data.withUnsafeBytes { bytes in
-                if let base = bytes.baseAddress { memcpy(channel, base, data.count) }
-            }
-        } else {
-            memset(channel, 0, sampleCount * MemoryLayout<Int16>.size)
-        }
-        return buffer
     }
 
-    private static func makeItems(
-        _ chunks: [CallPlaybackChunk],
-        sampleRange requestedRange: Range<Int64>?
-    ) -> [Item] {
-        let ordered = chunks.sorted {
-            ($0.startSample, $0.endSample, $0.relativePath)
-                < ($1.startSample, $1.endSample, $1.relativePath)
-        }
-        guard let first = ordered.first else { return [] }
-        let range = requestedRange ?? first.startSample..<(ordered.map(\.endSample).max() ?? first.endSample)
-        guard !range.isEmpty else { return [] }
-        var cursor = range.lowerBound
-        var result: [Item] = []
-        var hasAudio = false
-        for chunk in ordered where chunk.endSample > chunk.startSample {
-            let lower = max(range.lowerBound, chunk.startSample)
-            let upper = min(range.upperBound, chunk.endSample)
-            guard lower < upper else { continue }
-            hasAudio = true
-            var gap = max(0, chunk.startSample - cursor)
-            gap = min(gap, max(0, range.upperBound - cursor))
-            while gap > 0 {
-                let count = Int(min(gap, 160_000))
-                result.append(.silence(count))
-                gap -= Int64(count)
-            }
-            var sliceStart = lower
-            while sliceStart < upper {
-                let sliceEnd = min(upper, sliceStart + 160_000)
-                result.append(.chunk(
-                    chunk,
-                    offsetBytes: (sliceStart - chunk.startSample) * 2,
-                    byteCount: Int((sliceEnd - sliceStart) * 2)
-                ))
-                sliceStart = sliceEnd
-            }
-            cursor = max(cursor, upper)
-        }
-        guard hasAudio else { return [] }
-        var tail = max(0, range.upperBound - cursor)
-        while tail > 0 {
-            let count = Int(min(tail, 160_000))
-            result.append(.silence(count))
-            tail -= Int64(count)
-        }
-        return result
-    }
-
-    private static func format() throws -> AVAudioFormat {
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 16_000,
-            channels: 1,
-            interleaved: false
-        ) else { throw CallPlaybackError.invalidFormat }
-        return format
-    }
-}
-
-private enum CallPlaybackError: LocalizedError {
-    case unsafePath
-    case shortRead
-    case invalidFormat
-
-    var errorDescription: String? {
-        switch self {
-        case .unsafePath: "The call audio path is outside Eye's managed storage."
-        case .shortRead: "The call audio chunk is incomplete."
-        case .invalidFormat: "The call audio format is unavailable."
-        }
+    private func updatePosition() {
+        guard let renderTime = player.lastRenderTime, let time = player.playerTime(forNodeTime: renderTime) else { return }
+        positionSeconds = min(Double(endSample) / 16_000, baseSeconds + Double(time.sampleTime) / time.sampleRate)
     }
 }

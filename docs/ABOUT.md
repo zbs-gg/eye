@@ -27,6 +27,23 @@ enable an external provider, only the text excerpts needed for that action leave
 
 ---
 
+## Current-source UI repair status (2026-09-15)
+
+A local repair separates empty/failed Timeline search states, removes duplicate Timeline recording controls,
+and exposes **Settings → Recording & privacy** separately from macOS permissions. Calls preserve their saved
+titles and offer collapsed video/details around the transcript. The player now bridges to `AVPlayerView`
+instead of SwiftUI `VideoPlayer`; the reported macOS 26.2 metadata abort requires a signed installed-app
+playback check before the repair can be called physically verified. Ask adds an accessible send label and
+Reduce Motion handling. These edits do not change capture, retention, privacy boundaries, or the public release.
+Implementation and validation: [repair plan](plans/2026-09-15-ux-ui-repair.md).
+
+Local installation: Developer ID-signed **0.9.0 (41)** replaced the UI Candidate on 2026-09-15; the stable
+application was left unchanged. Startup and authenticated MCP diagnostics passed on macOS 26.2. The hidden
+main window was captured without activating Eye; macOS subsequently showed a screen-access prompt for bb.
+This candidate is not notarized or publicly qualified. Interactive playback and the full visual review remain
+unverified; automatic Call capture produced microphone samples and multi-frame video, while the sampled system
+audio chunk was silent and had no controlled sound source.
+
 ## 2. What it does (features)
 
 ### Capture
@@ -70,7 +87,29 @@ enable an external provider, only the text excerpts needed for that action leave
   disarm Calls; **Don't record** and privacy pause do. When microphone ownership ends, Eye waits 30 seconds: renewed
   microphone activity resumes the same Call, while the banner offers **End & save** or destructive
   **This wasn’t a call**. There is no post-end Undo; a saved Call can be deleted from Calls.
+  The short recording-start notice can be closed without changing the Call and hides itself after eight seconds;
+  end, save, and failure states remain visible. Rare per-app exclusion lives under the notice's More menu.
   The UI intentionally does not become a live meeting workspace.
+- **Saved conversations have one reading and listening workspace.** The current source loads the entire
+  transcript for search, groups neighboring turns, and places a fixed player with seek, speed, ±15 seconds
+  and a participant timeline below it. Timestamps open the matching original-Call position. Participant
+  samples, rename, merge, per-passage correction and Undo do not create cross-call voiceprints.
+- **Conversation boundaries are reversible.** Start/end and source selection are stored with the Call's
+  media generation (v18). Both sources, system audio and microphone retain their actual meanings; none
+  automatically means a specific person. Duplicate-text hiding is optional and preserves short replies.
+  A recurring-voice boundary is only a suggestion that must be previewed and applied. It cannot reliably
+  separate simultaneous video and meeting speech. The separate destructive range deletion remains explicit.
+- **A local handoff includes audio and text.** Copy or save the selected conversation/fragment as WAV + TXT;
+  exported timestamps start at the audio cut, with the original range recorded in the heading. Passages
+  crossing a cut can contain extra words because only passage-level timestamps exist. The bounded PCM reader
+  preserves source delays, epoch offsets and gaps; playback and export share this clock. Export publishes
+  only a completed directory after a generation check and cleans up cancelled staging files. Playback is
+  unavailable during recording. These source changes still require exact installed-candidate qualification.
+- **Repeat transcription is an explicit action.** It freezes the saved source and range for that pass,
+  retains the old text until a successful replacement, and restores it on failure. Speaker processing uses
+  only sources and boundaries represented in that transcript. Manual speaker corrections must be undone
+  before a pass that would replace their timing. Audio saved, automatic text, and participant naming are
+  separate states; a completed speech engine is not a verified conversation.
 
 ### Sense-making (not just raw data, but structure)
 - **Scenes / "Day in activities"** — frames are grouped into **activity scenes**: "VS Code, 14:00–14:25,
@@ -78,9 +117,9 @@ enable an external provider, only the text excerpts needed for that action leave
   a raw OCR dump on the right — a **clean scene summary** (app, window/URL, key topics; LLM enhancement optional).
   The top-level card lazily shows a 160×90 image from the longest representative episode; when its image has
   expired or never existed, the familiar app-icon card remains.
-- **Daily Insights** (formerly "Cartographer") — an optional daily AI insight: the model you chose in **Settings → AI**
+- **Daily Insights** (formerly "Cartographer") — an optional daily AI insight: the model you chose in Ask or **Settings → AI**
   looks at the day's activity (top apps, context switches, topics) and gives **2–3 concrete
-  observations/tips** (self-improvement). AI is off by default; local and external choices are explicit.
+  observations/tips** (self-improvement). AI is off by default; subscription and API choices are explicit.
 - **Usage stats** — an on-device breakdown of the last 7 days, front-and-center on the Daily Insights screen:
   where the time went (browsers split by **real site**, recovered from your own imported history, not lumped
   as one app), active minutes/day, context switches/day, busiest hour.
@@ -103,11 +142,14 @@ enable an external provider, only the text excerpts needed for that action leave
   decoded images and opens at most two files at once. Missing/corrupt files search backward or show a calm
   placeholder. New live moments do not pull someone away from an older time they are studying. Motion respects
   Reduce Motion.
-- **"Ask"** — ask your memory a question → hybrid search finds fragments → your **processing model**
-  answers with citation links (click → jump on the timeline). A local equivalent of "Ask Rewind".
-  The model is picked in **Settings → AI**. One action can download ZBS Eye's verified built-in MLX model;
-  external providers and OpenAI-compatible endpoints remain optional. Background summaries and activity
-  labels each require their own explicit consent when the active provider is external.
+- **"Ask"** — ask your memory a question → hybrid search always returns the closest local moments with citation
+  links (click → jump on the timeline). When the selected processing model is ready it also writes a concise
+  answer. When generation is off, reconnecting, or fails, the same question falls back to local ranked evidence;
+  Ask never opens provider setup or silently discards the question. Its header always shows `Not connected` or
+  the active provider/model, and switches among available Codex and Claude Code subscription models in place.
+  Local generative models and localhost LLM servers are not offered or probed. Advanced API providers remain
+  available in **Settings → AI**. Background
+  summaries and activity labels each require their own explicit consent when the active provider is external.
 - **Timeline Review** — the **Review** button replaces the right-hand moment inspector with a saved recap for
   one day or seven days. Manual reruns replace the same internal period; copy and Markdown/Obsidian export stay
   optional. Review accepts only authenticated Codex or Claude Code subscription models—never API-key providers—
@@ -145,9 +187,9 @@ enable an external provider, only the text excerpts needed for that action leave
 
 - **Zero egress for capture, index and storage.** The server listens only on `127.0.0.1`; everything except `/health` is behind a Bearer token (in the Keychain). Recordings never leave the Mac.
 - **Zero accounts, zero subscription, zero telemetry.** That IS the product.
-- **AI off first; provider freedom stays real.** On qualified Macs one click installs a verified local model
-  that works offline after download and needs no account, key, or server.
-  External providers remain first-class choices. A recommendation is shown inside its provider and never
+- **AI off first; the model state is visible.** Ask shows `Not connected` until the user chooses a model.
+  Codex and Claude Code subscription models are the primary choices and can be switched inside Ask.
+  API providers remain an advanced choice. A recommendation is shown inside its provider and never
   activates itself. Cloud, broker, and signed-in CLI providers are behind explicit recipient- and
   scope-specific consent: they receive only the prompt excerpts needed for the chosen feature, never
   recordings or the index. Credentials live in the data-protection Keychain.
@@ -254,3 +296,70 @@ be described as passed.
 calendar automation, call maps, and CRM/call intelligence belong in another product, not Eye.
 
 Strategy and priorities — in [`ROADMAP.md`](../ROADMAP.md). Architecture and the contributor guide — in [`AGENTS.md`](../AGENTS.md).
+
+
+### Recording status and omitted system processes
+
+The Timeline header names the current state: **Screen recording**, startup, pause, recovery, or repair.
+The green dot pulses only while fresh complete/idle compositor events confirm the screen stream; it stops
+for unverified or failed capture and respects Reduce Motion. **Last saved** is read from the database at
+startup and advances only after a successful Timeline write. Static pixels can remain healthy without a
+new saved moment. The button explicitly says **Pause Timeline**; the separate **Calls** block labels the
+previous Call result and states when no Call is active.
+
+Timeline captures the display with protected and user-ignored applications excluded. This avoids macOS
+window-sharing controls replacing the title-bar buttons of each captured application. Every user-ignored
+process requires an exact ScreenCaptureKit exclusion. A dormant LocalAuthentication UIAgent omitted by SCK
+is accepted only when an independent complete WindowServer inventory proves it owns no windows, including
+offscreen windows. Missing or malformed evidence pauses capture. Window identities are rechecked around
+asynchronous capture and before saving; a change discards the frame and invalidates the stream. This closes
+the previously unobserved long-lived-helper window transition without relying on process launch alone.
+Native screenshot and Call audio priority remain enforced. Actual capture errors enter bounded recovery;
+a privacy exclusion is an intentional pause that can resume automatically when the exclusion is verified.
+
+Screen deduplication compares against successfully committed images. A frame cancelled after processing,
+or rejected by storage, cannot suppress the next image as a duplicate. Small unsaved changes are compared
+to the saved baseline rather than accumulating an invisible chain of duplicate frames.
+
+
+**Local qualification update, 2026-09-15:** installed build 43 subsequently saved new image-backed
+Timeline rows at 23:12:06 and 23:12:30 (local time). The user also reported a visible regression:
+macOS purple screen-sharing controls appear in application window title bars during capture and
+can disappear during app switching or native screenshots. The positive application filter is the
+suspected trigger; screenshot-triggered Timeline stream suspension is intentional. A metadata-only
+signed probe still finds LocalAuthentication UIAgent missing from the SCK inventory, so blindly
+restoring the previous exclusion filter would restore the original failure. No change that weakens
+privacy exclusion is qualified. Build 44 remains staged, not installed, because it uses the same
+filter. PR #86 remains draft pending a supported capture-mode correction and physical verification
+of both window controls and newly saved images. Passing CI does not close this visible regression.
+
+
+**Local correction and qualification, 2026-09-16:** a signed isolated probe reproduced the per-window
+purple controls and confirmed that disabling content repicking or including the menu bar does not remove
+them. Display capture with the independent protected-window checks above restored ordinary window
+buttons on installed build 45 while new image-backed Timeline rows were saved.
+
+Local Developer ID-signed **0.9.0 (47)** is installed with the same signing requirement and entitlements.
+Its source fingerprint includes the final Calls workspace, bookmark-range fallback, and participant-edit
+protection during retranscription. Those concurrent Calls changes are outside capture PR #86. The installed
+app reports healthy capture; new Timeline image rows were matched to nonempty HEIC files on disk. A
+title-bar-only probe while build 47 was capturing showed normal red/yellow/green buttons, without the
+purple per-window sharing control. The Call
+ended for the upgrade reached `ready`. Handy was added to this user's existing automatic-Call exclusions;
+this is a local preference, not a hardcoded product default.
+
+Validation: Release GUI build passed; 101 focused capture/Calls/settings tests passed with one skipped.
+The excluded-Handy-plus-Krisp case and the final participant-edit regression each passed separately.
+The isolated capture PR's full unhosted suite had 1,358 passed, 19 skipped, and one unchanged local
+Codex executable trust-policy failure. Native app-window capture verified the installed header. Actual
+exclusion-sheet components were rendered offscreen in English/Russian and light/dark with empty and Handy
+lists; this checks layout, not interaction acceptance. No desktop focus or mouse manipulation was used.
+This is local installed qualification, not notarization or a public release. The full long-running
+Call/video, lock/unlock, and screenshot contention matrix is not claimed.
+
+Application exclusions are accessible directly from **Calls → App exclusions…** and from
+**Settings → Recording & privacy**. Both entry points edit the same persisted settings. The first
+list prevents selected apps (for example, dictation tools such as Handy) from starting an automatic
+Call through microphone use. The second hides an app's screen/text history. These are independent;
+neither list is a mute control for audio inside an already active Call. Users can add apps with the
+native application picker and remove an exclusion to allow the app again.

@@ -167,6 +167,13 @@ final class HandySpeechBackendTests: XCTestCase {
         let segments = try session.transcribe(samples: samples)
         XCTAssertFalse(segments.isEmpty)
         XCTAssertTrue(segments.contains { !$0.text.isEmpty })
+        let inputDuration = Double(samples.count) / 16_000
+        XCTAssertTrue(
+            segments.contains {
+                $0.startSeconds > 0.01 || $0.endSeconds < inputDuration - 0.01
+            },
+            "The shared runtime must expose speech timestamps instead of one whole-input block"
+        )
     }
 }
 
