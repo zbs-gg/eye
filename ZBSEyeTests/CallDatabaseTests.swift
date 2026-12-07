@@ -871,7 +871,7 @@ final class CallDatabaseTests: XCTestCase {
             nowMs: 2_200
         )
 
-        let snapshot = try await store.database.pool.read { db in
+        let snapshot: [(eventType: String, payloadJSON: String)] = try await store.database.pool.read { db in
             try Row.fetchAll(
                 db,
                 sql: """
@@ -881,14 +881,15 @@ final class CallDatabaseTests: XCTestCase {
                     ORDER BY sequence
                     """,
                 arguments: [callID]
-            )
+            ).map { row in
+                (eventType: row["eventType"] as String, payloadJSON: row["payloadJSON"] as String)
+            }
         }
-        XCTAssertEqual(snapshot.map { $0["eventType"] as String }, [
+        XCTAssertEqual(snapshot.map(\.eventType), [
             "call.ended", "call.transcript.ready",
         ])
         XCTAssertTrue(snapshot.allSatisfy { row in
-            let payload: String = row["payloadJSON"]
-            return !payload.contains("private")
+            !row.payloadJSON.contains("private")
         })
     }
 

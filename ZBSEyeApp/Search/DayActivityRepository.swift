@@ -182,16 +182,17 @@ actor DayActivityRepository {
             return true
         }
         guard !targets.isEmpty, let lo = caps.first?.ts, let hi = caps.last?.ts else { return [:] }
-        let rows = try await db.pool.read { dbc in
+        let visitRows: [(browser: String, ts: Int64, host: String)] = try await db.pool.read { dbc in
             try Row.fetchAll(dbc, sql: """
                 SELECT browser, ts, host FROM browser_visits
                 WHERE ts BETWEEN ? AND ? AND host IS NOT NULL ORDER BY ts
-                """, arguments: [lo - toleranceMs, hi + toleranceMs])
+                """, arguments: [lo - toleranceMs, hi + toleranceMs]).map { r in
+                (browser: r["browser"] as String, ts: r["ts"] as Int64, host: r["host"] as String)
+            }
         }
         var byBrowser: [String: [(ts: Int64, host: String)]] = [:]
-        for r in rows {
-            let b: String = r["browser"]; let ts: Int64 = r["ts"]; let host: String = r["host"]
-            byBrowser[b, default: []].append((ts, host))
+        for r in visitRows {
+            byBrowser[r.browser, default: []].append((r.ts, r.host))
         }
         var out: [Int64: String] = [:]
         for c in targets {

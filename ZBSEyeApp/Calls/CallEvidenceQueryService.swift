@@ -471,7 +471,7 @@ actor CallEvidenceQueryService {
         let to = toMs ?? Int64.max
         guard from <= to else { throw CallEvidenceRequestError.invalidPagination }
         let match = normalizedQuery.map(SearchService.ftsQuery) ?? ""
-        let rows = try database.pool.read { db -> [Row] in
+        let (hasMore, calls): (Bool, [CallEvidenceSummary]) = try await database.pool.read { db in
             let commonProjection = """
                 SELECT c.*,
                        r.kind AS revisionKind,
@@ -492,9 +492,10 @@ actor CallEvidenceQueryService {
                         WHERE j.callId = c.id AND j.mediaGeneration = c.mediaGeneration AND j.kind = 'final'
                         ORDER BY j.id DESC LIMIT 1) AS finalJobState
                 """
+            let rows: [Row]
             if let normalizedQuery, !normalizedQuery.isEmpty {
-                guard !match.isEmpty else { return [] }
-                return try Row.fetchAll(
+                guard !match.isEmpty else { return (false, []) }
+                rows = try Row.fetchAll(
                     db,
                     sql: """
                         WITH transcript_hits AS (
@@ -549,32 +550,34 @@ actor CallEvidenceQueryService {
                         page.offset,
                     ]
                 )
-            }
-            return try Row.fetchAll(
-                db,
-                sql: """
-                    \(commonProjection)
-                    FROM calls c
-                    LEFT JOIN call_transcript_revisions r ON r.id = c.preferredRevisionId
-                    LEFT JOIN call_context ctx ON ctx.callId = c.id
-                    LEFT JOIN call_speaker_revisions sr ON sr.id = COALESCE(
-                        c.preferredSpeakerRevisionId,
-                        (
-                            SELECT latest.id FROM call_speaker_revisions latest
-                            WHERE latest.callId = c.id
-                              AND latest.mediaGeneration = c.mediaGeneration
-                            ORDER BY latest.createdAtMs DESC, latest.id DESC LIMIT 1
+            } else {
+                rows = try Row.fetchAll(
+                    db,
+                    sql: """
+                        \(commonProjection)
+                        FROM calls c
+                        LEFT JOIN call_transcript_revisions r ON r.id = c.preferredRevisionId
+                        LEFT JOIN call_context ctx ON ctx.callId = c.id
+                        LEFT JOIN call_speaker_revisions sr ON sr.id = COALESCE(
+                            c.preferredSpeakerRevisionId,
+                            (
+                                SELECT latest.id FROM call_speaker_revisions latest
+                                WHERE latest.callId = c.id
+                                  AND latest.mediaGeneration = c.mediaGeneration
+                                ORDER BY latest.createdAtMs DESC, latest.id DESC LIMIT 1
+                            )
                         )
-                    )
-                    WHERE c.startTs <= ? AND COALESCE(c.endTs, c.startTs) >= ?
-                    ORDER BY c.startTs DESC, c.id DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                arguments: [to, from, page.limit + 1, page.offset]
-            )
+                        WHERE c.startTs <= ? AND COALESCE(c.endTs, c.startTs) >= ?
+                        ORDER BY c.startTs DESC, c.id DESC
+                        LIMIT ? OFFSET ?
+                        """,
+                    arguments: [to, from, page.limit + 1, page.offset]
+                )
+            }
+            let hasMore = rows.count > page.limit
+            let calls = try rows.prefix(page.limit).map(Self.summary)
+            return (hasMore, calls)
         }
-        let hasMore = rows.count > page.limit
-        let calls = try rows.prefix(page.limit).map(Self.summary)
         return CallEvidenceListPage(
             query: normalizedQuery?.isEmpty == false ? normalizedQuery : nil,
             limit: page.limit,

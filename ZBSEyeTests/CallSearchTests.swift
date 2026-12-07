@@ -253,17 +253,16 @@ final class CallSearchTests: XCTestCase {
             text: "semantic checkpoint"
         )
 
-        let queued = try await fixture.database.pool.read { db in
+        let queuedKind: Int? = try await fixture.database.pool.read { db in
             try Row.fetchOne(db, sql: """
                 SELECT q.row_id AS revisionID, q.kind AS kind
                 FROM embed_queue q
                 JOIN calls c ON c.preferredRevisionId = q.row_id
                 WHERE c.id = ? AND q.kind = 2
-                """, arguments: [callID])
+                """, arguments: [callID]).flatMap { $0["kind"] as Int? }
         }
 
-        XCTAssertNotNil(queued)
-        XCTAssertEqual(queued?["kind"] as Int?, 2)
+        XCTAssertEqual(queuedKind, 2)
     }
 
     func testSemanticCallHitUsesOnlyCurrentPreferredRevision() async throws {
