@@ -2386,9 +2386,12 @@ actor MeetingDetector {
                 ancestry.first?.executableName
             ) else { continue }
             if CallAudioVisibleRootResolution.isWebKitXPCHelper(bundleID: audioProcessBundleID) {
+                let helperDisplayName = NSRunningApplication(processIdentifier: Int32(pid))?.localizedName
+                    ?? ancestry.first?.executableName
                 guard let webKitHost = CallAudioVisibleRootResolution.webKitHostAncestor(
                     audioProcessBundleID: audioProcessBundleID,
-                    executableName: ancestry.first?.executableName,
+                    audioProcessPID: Int32(pid),
+                    executableName: helperDisplayName,
                     runningApplications: runningApplications
                 ) else {
                     // An orphan WebKit XPC process without a matching host app must never open a Call.

@@ -499,6 +499,21 @@ final class CallAudioProcessEvidenceTests: XCTestCase {
         )
         XCTAssertEqual(safariHost?.bundleID, "com.apple.Safari")
 
+        // On real macOS, proc_name(pid) returns "com.apple.WebKit.GPU" while NSRunningApplication
+        // carries localizedName "Safari Graphics and Media". Passing audioProcessPID resolves via
+        // runningApplications even when executableName is raw proc_name.
+        let runningWithXPC = running + [
+            .init(pid: 80508, bundleID: "com.apple.WebKit.GPU", localizedName: "Safari Graphics and Media"),
+        ]
+        let safariFromProcName = CallAudioVisibleRootResolution.webKitHostAncestor(
+            audioProcessBundleID: "com.apple.WebKit.GPU",
+            audioProcessPID: 80508,
+            executableName: "com.apple.WebKit.GPU",
+            runningApplications: runningWithXPC
+        )
+        XCTAssertEqual(safariFromProcName?.bundleID, "com.apple.Safari")
+        XCTAssertEqual(safariFromProcName?.pid, 303)
+
         // Orphan WebKit helper without a running host application returns nil and is ignored.
         XCTAssertNil(
             CallAudioVisibleRootResolution.webKitHostAncestor(

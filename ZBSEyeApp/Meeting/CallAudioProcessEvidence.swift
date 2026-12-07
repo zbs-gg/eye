@@ -107,22 +107,34 @@ enum CallAudioVisibleRootResolution {
     /// classification apply to the real host instead of leaking `com.apple.WebKit.GPU`.
     static func webKitHostAncestor(
         audioProcessBundleID: String?,
+        audioProcessPID: Int32? = nil,
         executableName: String?,
         runningApplications: [RunningApplicationEntry]
     ) -> CallAudioProcessAncestor? {
-        guard isWebKitXPCHelper(bundleID: audioProcessBundleID),
-              let rawName = executableName?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawName.isEmpty else { return nil }
-        let lowered = rawName.lowercased()
-        guard let suffix = webKitHelperSuffixes.first(where: { lowered.hasSuffix($0) }) else {
-            return nil
+        guard isWebKitXPCHelper(bundleID: audioProcessBundleID) else { return nil }
+        let localizedHelperName = audioProcessPID.flatMap { pid in
+            runningApplications.first(where: { $0.pid == pid })?.localizedName
         }
-        let hostName = String(rawName.dropLast(suffix.count))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !hostName.isEmpty else { return nil }
+        let candidateNames = [localizedHelperName, executableName].compactMap {
+            $0?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+        var matchedHostName: String?
+        for rawName in candidateNames {
+            let lowered = rawName.lowercased()
+            if let suffix = webKitHelperSuffixes.first(where: { lowered.hasSuffix($0) }) {
+                let trimmed = String(rawName.dropLast(suffix.count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    matchedHostName = trimmed
+                    break
+                }
+            }
+        }
+        guard let hostName = matchedHostName else { return nil }
 
         let matches = runningApplications.filter { entry in
-            guard let appName = entry.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard entry.pid != audioProcessPID,
+                  let appName = entry.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !appName.isEmpty else { return false }
             return appName.caseInsensitiveCompare(hostName) == .orderedSame
         }.sorted { $0.pid < $1.pid }

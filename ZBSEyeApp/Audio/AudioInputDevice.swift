@@ -67,6 +67,28 @@ enum AudioInputSelectionPolicy {
         return (selected, false)
     }
 
+    /// Whether a CoreAudio input-running process should contribute its input device
+    /// to automatic microphone selection. Excludes Eye itself, Krisp's relay leg
+    /// (so Krisp's physical mic capture doesn't compete with the calling app's
+    /// virtual Krisp Microphone), user-excluded apps, and macOS system daemons —
+    /// while preserving Safari/WebKit and FaceTime call processes.
+    static func isEligibleActiveInputProcess(
+        bundleID: String,
+        excluded: Set<String>
+    ) -> Bool {
+        guard bundleID != "gg.zbs.eye", !bundleID.hasPrefix("gg.zbs.eye."),
+              bundleID != "ai.krisp.krispMac", !bundleID.hasPrefix("ai.krisp.krispMac."),
+              !excluded.contains(bundleID) else {
+            return false
+        }
+        if bundleID.hasPrefix("com.apple.") {
+            return bundleID == "com.apple.Safari"
+                || bundleID.hasPrefix("com.apple.WebKit.")
+                || bundleID == "com.apple.FaceTime"
+        }
+        return true
+    }
+
     /// A pinned virtual output device (such as KrispAudioDeviceSpeaker) is only safe for a
     /// device-scoped process tap when it is alive AND currently active (either macOS's default
     /// output device or actively running audio somewhere). Otherwise a stale virtual driver left
@@ -146,10 +168,10 @@ enum AudioInputDevices {
         for process in ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
             guard uint(process, kAudioProcessPropertyIsRunningInput) == 1 else { continue }
             let bundle = string(process, kAudioProcessPropertyBundleID) ?? ""
-            guard bundle != "gg.zbs.eye", !bundle.hasPrefix("gg.zbs.eye."),
-                  !bundle.hasPrefix("com.apple."),
-                  bundle != "ai.krisp.krispMac", !bundle.hasPrefix("ai.krisp.krispMac."),
-                  !excluded.contains(bundle) else { continue }
+            guard AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: bundle,
+                excluded: excluded
+            ) else { continue }
             for id in ids(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput) {
                 if let input = devices.first(where: { $0.id == id }) { active.insert(input.uid) }
             }
