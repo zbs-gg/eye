@@ -1235,7 +1235,7 @@ struct CallDetailView: View {
                 conversationSelection = try await service.conversationSelection(callID: callID)
                 loadedSelectionGeneration = page.call.mediaGeneration
             }
-            if let envelope = try await service.envelope(callID: callID) {
+            if let envelope = try await service.envelope(callID: callID, includeAllSpeakerIntervals: true) {
                 contextTitle = envelope.context?.title
                 sourceAppName = envelope.context?.sourceApp
                 speakerRevision = envelope.preferredSpeakerRevision

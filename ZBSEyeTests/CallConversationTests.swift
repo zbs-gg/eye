@@ -241,6 +241,39 @@ final class CallConversationTests: XCTestCase {
         XCTAssertNil(turn?.speakerId)
     }
 
+    func testOrdinaryHeadphoneCallNeverHidesARemoteInterjection() {
+        // Owner talks 10% of the Call; a remote person says "да это так" inside the owner's monologue.
+        // Shared time is only crosstalk, so no echo direction is proven and nothing is hidden.
+        let rows = [
+            segment(1, .me, 0, 20_000, "ну вот я думаю что да это так и есть на самом деле"),
+            segment(2, .system, 5_000, 6_000, "да это так"),
+            segment(3, .system, 20_000, 200_000, "давайте теперь обсудим бюджет на следующий квартал и сроки"),
+        ]
+        let speakers = [
+            cluster("me:S1", [interval(.me, 0, 20_000)]),
+            cluster("system:A", [interval(.system, 5_000, 6_000), interval(.system, 20_000, 200_000)]),
+        ]
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 200, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(view.hiddenDuplicates, 0)
+        XCTAssertEqual(view.turns.first { $0.segments.contains { $0.id == 2 } }?.speakerLabel, "Speaker 1")
+        // The same without diarization: text alone is also too weak to fold anything.
+        let undiarized = CallConversationSnapshot.make(segments: rows, speakers: [], callStartMs: 0,
+            duration: 200, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(undiarized.hiddenDuplicates, 0)
+    }
+
+    func testOwnerNameComesFromAnyExplicitlyNamedMicrophoneCluster() {
+        var (rows, speakers) = leakFixture()
+        speakers[0] = cluster("me:S1", [interval(.me, 0, 13_000)])
+        speakers.append(cluster("me:S2", [interval(.me, 60_000, 70_000)], name: "Nik", provenance: .manual))
+        rows.removeAll { $0.id == 8 }
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: nil)
+        XCTAssertEqual(Set(view.turns.filter { $0.segments.first?.source == .me }.map(\.speakerLabel)), ["Nik"])
+        XCTAssertEqual(view.participants.filter { $0.kind == .owner }.count, 1)
+    }
+
     func testMicrophoneHearingSpeakersStillHidesTheMicrophoneCopy() {
         // No headphones: remote voices leak into the microphone. The system track is the original.
         let rows = [

@@ -593,7 +593,7 @@ actor CallEvidenceQueryService {
         )
     }
 
-    func envelope(callID: Int64) async throws -> CallEvidenceEnvelope? {
+    func envelope(callID: Int64, includeAllSpeakerIntervals: Bool = false) async throws -> CallEvidenceEnvelope? {
         guard callID > 0, let page = try await call(id: callID, segmentLimit: 1) else { return nil }
         let extra = try await database.pool.read { db -> (
             CallTranscriptRevisionRow?, Int, [CallAudioChunkRow], CallContextRow?,
@@ -626,9 +626,9 @@ actor CallEvidenceQueryService {
                     db,
                     sql: """
                         SELECT * FROM call_speaker_intervals
-                        WHERE revisionId = ? ORDER BY ordinal, id LIMIT ?
+                        WHERE revisionId = ? ORDER BY startMs, id
                         """,
-                    arguments: [speakerRevisionID, Self.maximumSpeakerIntervals + 1]
+                    arguments: [speakerRevisionID]
                 )
             } else {
                 speakerClusters = []
@@ -699,7 +699,8 @@ actor CallEvidenceQueryService {
                 revision: speakerRevisionRow,
                 clusters: speakerClusterRows,
                 intervals: speakerIntervalRows,
-                selfDisplayName: selfName
+                selfDisplayName: selfName,
+                truncateIntervals: !includeAllSpeakerIntervals
             ),
             speakerStatus: Self.speakerStatus(
                 call: page.call,
@@ -972,14 +973,14 @@ actor CallEvidenceQueryService {
                         SELECT * FROM call_speaker_intervals
                         WHERE revisionId = ?
                         ORDER BY startMs, id
-                        LIMIT \(Self.maximumSpeakerIntervals + 1)
                         """,
                     arguments: [speakerRevID]
                 )
                 speakers = Self.speakerProjection(
                     revision: speakerRev,
                     clusters: clusters,
-                    intervals: intervals
+                    intervals: intervals,
+                    truncateIntervals: false
                 )?.speakers ?? []
             } else {
                 speakers = []
@@ -1376,28 +1377,35 @@ actor CallEvidenceQueryService {
         revision: CallSpeakerRevisionRow?,
         clusters: [CallSpeakerClusterRow],
         intervals: [CallSpeakerIntervalRow],
-        selfDisplayName: String? = nil
+        selfDisplayName: String? = nil,
+        truncateIntervals: Bool = true
     ) -> CallEvidenceSpeakerRevision? {
         guard let revision, let revisionID = revision.id else { return nil }
-        let retainedIntervals = Array(intervals.prefix(Self.maximumSpeakerIntervals))
-        let byCluster = Dictionary(grouping: retainedIntervals, by: \.clusterId)
-        let rawSpeakers = clusters.compactMap { cluster -> CallEvidenceSpeaker? in
-            guard let clusterID = cluster.id else { return nil }
-            return CallEvidenceSpeaker(
-                clusterKey: cluster.clusterKey,
-                label: cluster.displayName ?? "Speaker \(cluster.ordinal + 1)",
-                namingProvenance: cluster.namingProvenance,
-                intervals: (byCluster[clusterID] ?? []).map {
-                    CallEvidenceSpeakerInterval(source: $0.source, startMs: $0.startMs, endMs: $0.endMs)
-                }
-            )
+        // Labels are decided from every interval so UI, MCP turns and get_call agree on long Calls;
+        // only the interval payload returned to callers is bounded.
+        let ordered = intervals.sorted { ($0.startMs, $0.id ?? 0) < ($1.startMs, $1.id ?? 0) }
+        func speakers(from rows: [CallSpeakerIntervalRow]) -> [CallEvidenceSpeaker] {
+            let byCluster = Dictionary(grouping: rows, by: \.clusterId)
+            return clusters.compactMap { cluster -> CallEvidenceSpeaker? in
+                guard let clusterID = cluster.id else { return nil }
+                return CallEvidenceSpeaker(
+                    clusterKey: cluster.clusterKey,
+                    label: cluster.displayName ?? "Speaker \(cluster.ordinal + 1)",
+                    namingProvenance: cluster.namingProvenance,
+                    intervals: (byCluster[clusterID] ?? []).map {
+                        CallEvidenceSpeakerInterval(source: $0.source, startMs: $0.startMs, endMs: $0.endMs)
+                    }
+                )
+            }
         }
         let trimmedSelf = selfDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let directory = CallSpeakerDirectory(
-            speakers: rawSpeakers,
+            speakers: speakers(from: ordered),
             selfDisplayName: (trimmedSelf?.isEmpty == false) ? trimmedSelf : nil
         )
-        let speakers = rawSpeakers.map { speaker -> CallEvidenceSpeaker in
+        let truncated = truncateIntervals && ordered.count > Self.maximumSpeakerIntervals
+        let payload = truncated ? Array(ordered.prefix(Self.maximumSpeakerIntervals)) : ordered
+        let labeledSpeakers = speakers(from: payload).map { speaker -> CallEvidenceSpeaker in
             guard let entry = directory.entry(for: speaker.clusterKey) else { return speaker }
             var labeled = speaker
             labeled.label = entry.label
@@ -1410,8 +1418,8 @@ actor CallEvidenceQueryService {
             engine: revision.engine,
             modelRevision: revision.modelRevision,
             canUndoCorrection: revision.previousRevisionId != nil,
-            speakers: speakers,
-            intervalsTruncated: intervals.count > Self.maximumSpeakerIntervals
+            speakers: labeledSpeakers,
+            intervalsTruncated: truncated
         )
     }
 

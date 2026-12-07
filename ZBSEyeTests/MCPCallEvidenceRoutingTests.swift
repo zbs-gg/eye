@@ -216,6 +216,82 @@ final class MCPCallEvidenceRoutingTests: XCTestCase {
         )
         XCTAssertEqual(raw.segments.count, 3)
     }
+
+    /// Labels must come from every interval, not the bounded payload, so a long Call gives the same
+    /// names in get_call (truncated), the UI envelope (full) and MCP turns.
+    func testLongCallSpeakerLabelsAgreeAcrossTruncatedEnvelopeUIAndTurns() async throws {
+        let fixture = try CallAgentFixture()
+        let call = try await fixture.repository.createCall(startedAtMs: 10_000, idempotencyKey: UUID().uuidString)
+        let callID = try XCTUnwrap(call.id)
+        let endMs: Int64 = 6_100_000
+        for source in [CallAudioSource.me, .system] {
+            let span = try await fixture.repository.recordSourceSpan(CallSourceSpanDraft(
+                callId: callID, source: source, epoch: 0, sampleRate: 16_000, startedAtMs: 10_000,
+                startSample: 0, startHostTimeNs: 0, availability: .available
+            ))
+            _ = try await fixture.repository.recordAudioChunk(CallAudioChunkDraft(
+                callId: callID, sourceSpanId: try XCTUnwrap(span.id), source: source, epoch: 0, sequence: 0,
+                mediaGeneration: 0, startSample: 0, endSample: (endMs - 10_000) * 16,
+                startMs: 10_000, endMs: endMs,
+                relativePath: "calls/\(callID)/\(source.rawValue)/chunk.pcm",
+                bytes: (endMs - 10_000) * 32, sha256: nil, finalized: true
+            ))
+        }
+        _ = try await fixture.repository.endCall(callID: callID, idempotencyKey: UUID().uuidString, endedAtMs: endMs)
+        let jobCandidate = try await fixture.repository.claimNextTranscriptJob(nowMs: endMs + 100)
+        let job = try XCTUnwrap(jobCandidate)
+        let lateStart: Int64 = 10_000 + 4_000_000 + 1_500_000
+        _ = try await fixture.repository.commitTranscriptJob(
+            jobID: try XCTUnwrap(job.id),
+            segments: [
+                CallTranscriptSegmentDraft(source: .me, startMs: 10_000, endMs: 10_800, text: "Opening line from the owner."),
+                CallTranscriptSegmentDraft(source: .system, startMs: 20_000, endMs: 20_900, text: "First remote voice speaking early."),
+                CallTranscriptSegmentDraft(source: .system, startMs: lateStart, endMs: lateStart + 900, text: "Second remote voice speaking late."),
+            ],
+            language: "en", engine: "fixture", modelRevision: "fixture", degraded: false, nowMs: endMs + 200
+        )
+        let early = (0..<4_000).map { i -> CallSpeakerIntervalDraft in
+            let start = Int64(20_000 + i * 1_000)
+            return CallSpeakerIntervalDraft(source: .system, startMs: start, endMs: start + 900)
+        }
+        let late = (0..<2_000).map { i -> CallSpeakerIntervalDraft in
+            let start = Int64(10_000 + 4_000_000 + i * 1_000)
+            return CallSpeakerIntervalDraft(source: .system, startMs: start, endMs: start + 900)
+        }
+        let speakerRev = try await fixture.repository.createSpeakerRevision(
+            callID: callID, mediaGeneration: 0, engine: "fixture", modelRevision: "fixture",
+            clusters: [
+                CallSpeakerClusterDraft(clusterKey: "me:0", displayName: nil, namingProvenance: .anonymous,
+                    intervals: [CallSpeakerIntervalDraft(source: .me, startMs: 10_000, endMs: 10_800)]),
+                CallSpeakerClusterDraft(clusterKey: "system:early", displayName: nil, namingProvenance: .anonymous,
+                    intervals: early),
+                CallSpeakerClusterDraft(clusterKey: "system:late", displayName: nil, namingProvenance: .anonymous,
+                    intervals: late),
+            ],
+            nowMs: endMs + 300
+        )
+        try await fixture.repository.setPreferredSpeakerRevision(callID: callID, revisionID: try XCTUnwrap(speakerRev.id))
+
+        let mcpCandidate = try await fixture.service.envelope(callID: callID)
+        let uiCandidate = try await fixture.service.envelope(callID: callID, includeAllSpeakerIntervals: true)
+        let mcp = try XCTUnwrap(mcpCandidate)
+        let ui = try XCTUnwrap(uiCandidate)
+        XCTAssertEqual(mcp.preferredSpeakerRevision?.intervalsTruncated, true)
+        XCTAssertEqual(ui.preferredSpeakerRevision?.intervalsTruncated, false)
+        func label(_ envelope: CallEvidenceEnvelope, _ key: String) -> String? {
+            envelope.preferredSpeakerRevision?.speakers.first { $0.clusterKey == key }?.label
+        }
+        XCTAssertEqual(label(mcp, "system:late"), "Speaker 2", "truncated payload must not turn a long voice into a fragment")
+        XCTAssertEqual(label(ui, "system:late"), "Speaker 2")
+        XCTAssertEqual(label(mcp, "system:early"), label(ui, "system:early"))
+
+        let turns = try await MCPCallEvidenceCoordinator(service: fixture.service).transcriptTurns(
+            callID: CallEvidenceIdentifier.call(callID), selector: "preferred", bookmarkID: nil, limit: 10, offset: 0
+        )
+        XCTAssertEqual(turns.turns.last?.speaker, "Speaker 2")
+        XCTAssertEqual(turns.turns.last?.speakerKind, .remote)
+        XCTAssertEqual(Set(turns.speakers).subtracting(["Me"]), ["Speaker 1", "Speaker 2"])
+    }
 }
 
 private func XCTAssertThrowsErrorAsync(

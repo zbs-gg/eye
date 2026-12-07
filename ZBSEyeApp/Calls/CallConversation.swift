@@ -129,10 +129,14 @@ struct CallSpeakerDirectory: Sendable {
         let micShare = micLength > 0 ? Double(shared) / Double(micLength) : 0
         let systemShare = systemLength > 0 ? Double(shared) / Double(systemLength) : 0
         let direction: CallEchoDirection?
-        if micLength == 0 || systemLength == 0 {
-            direction = nil
+        // Only a strong containment decides direction. In an ordinary headphone call the shared
+        // time is just crosstalk, so neither share reaches the threshold and nothing is folded.
+        if micShare >= Self.echoDirectionMinimumShare, micShare > systemShare {
+            direction = .systemCopiesMic
+        } else if systemShare >= Self.echoDirectionMinimumShare {
+            direction = .micCopiesSystem
         } else {
-            direction = micShare > systemShare ? .systemCopiesMic : .micCopiesSystem
+            direction = nil
         }
 
         let byDurationDescending: (CallEvidenceSpeaker, CallEvidenceSpeaker) -> Bool = {
@@ -140,13 +144,19 @@ struct CallSpeakerDirectory: Sendable {
             return a != b ? a > b : $0.clusterKey < $1.clusterKey
         }
         let owner = mic.sorted(by: byDurationDescending).first
+        let micByDuration = mic.sorted(by: byDurationDescending)
         let ownerLabel: String
         if let owner, owner.namingProvenance != .anonymous {
             ownerLabel = owner.label
-        } else if let named = mic.sorted(by: byDurationDescending).first(where: { $0.namingProvenance == .currentCall }) {
+        } else if let named = micByDuration.first(where: { $0.namingProvenance == .currentCall }) {
+            ownerLabel = named.label
+        } else if let selfDisplayName {
+            ownerLabel = selfDisplayName
+        } else if let named = micByDuration.first(where: { $0.namingProvenance != .anonymous }) {
+            // No profile name: an explicit name on a microphone cluster is the owner's best name.
             ownerLabel = named.label
         } else {
-            ownerLabel = selfDisplayName ?? String(localized: "Me")
+            ownerLabel = String(localized: "Me")
         }
 
         var entries: [String: Entry] = [:]
@@ -162,7 +172,7 @@ struct CallSpeakerDirectory: Sendable {
             }
         }
 
-        let echoAllowed = direction == .systemCopiesMic && micShare >= Self.echoDirectionMinimumShare
+        let echoAllowed = direction == .systemCopiesMic
         var echoKeys = Set<String>()
         if echoAllowed {
             for cluster in remote {
@@ -267,7 +277,7 @@ struct CallConversationSnapshot: Sendable {
         }
         // Echo copies are only hidden when both tracks are shown; a single-source view stays raw.
         // Detection itself always runs: it also decides who the leftovers of an echo cluster are.
-        let direction = directory.direction ?? echoDirection(from: ordered)
+        let direction = speakers.isEmpty ? echoDirection(from: ordered) : directory.direction
         let detectedCopies = copyKeys(in: ordered, direction: direction)
         let copies: Set<SegmentKey> = selection.hideDuplicates && selection.source == .combined
             ? detectedCopies : []
@@ -316,10 +326,13 @@ struct CallConversationSnapshot: Sendable {
             let candidates = (members.isEmpty ? [speaker] : members).flatMap(\.intervals).filter {
                 selection.source.includes($0.source) && $0.endMs > lower && $0.startMs < upper
             }
-            // A voice sample must be that voice alone: for remote voices, skip moments the owner speaks.
-            let clean = kind == .owner ? candidates : candidates.filter { interval in
-                CallSpeakerDirectory.overlap([(interval.startMs, interval.endMs)], directory.micUnion) == 0
-            }
+            // A voice sample must be that voice alone: the owner's from the microphone only,
+            // remote voices only from moments the owner is silent.
+            let clean = kind == .owner
+                ? candidates.filter { $0.source == .me }
+                : candidates.filter { interval in
+                    CallSpeakerDirectory.overlap([(interval.startMs, interval.endMs)], directory.micUnion) == 0
+                }
             let longest: (CallEvidenceSpeakerInterval, CallEvidenceSpeakerInterval) -> Bool = {
                 $0.endMs - $0.startMs < $1.endMs - $1.startMs
             }
@@ -389,24 +402,46 @@ struct CallConversationSnapshot: Sendable {
 
     static let echoWindowMs: Int64 = 1_500
 
-    /// Without diarization, decide direction from text: whichever track mostly repeats the other is the copy.
-    static func echoDirection(from ordered: [CallTranscriptSegmentRow]) -> CallEchoDirection {
+    /// Without diarization, decide direction from text. Only a track that mostly repeats the other
+    /// is a copy; weak evidence yields nil and the strict legacy rule.
+    static func echoDirection(from ordered: [CallTranscriptSegmentRow]) -> CallEchoDirection? {
         let mic = ordered.filter { $0.source == .me }
         let system = ordered.filter { $0.source == .system }
-        guard !mic.isEmpty, !system.isEmpty else { return .micCopiesSystem }
+        guard !mic.isEmpty, !system.isEmpty else { return nil }
         let micRepeated = Double(copies(of: mic, in: system).count) / Double(mic.count)
         let systemRepeated = Double(copies(of: system, in: mic).count) / Double(system.count)
-        return micRepeated > systemRepeated ? .systemCopiesMic : .micCopiesSystem
+        let threshold = CallSpeakerDirectory.echoDirectionMinimumShare
+        // `micRepeated` high means the system track contains the microphone.
+        if micRepeated >= threshold, micRepeated > systemRepeated { return .systemCopiesMic }
+        if systemRepeated >= threshold { return .micCopiesSystem }
+        return nil
     }
 
-    /// The copy side never wins: its matching segments are hidden, the original stays.
-    static func copyKeys(in ordered: [CallTranscriptSegmentRow], direction: CallEchoDirection) -> Set<SegmentKey> {
+    /// The copy side never wins: its matching segments are hidden, the original stays. Without a
+    /// proven direction only near-verbatim long microphone repeats are hidden (pre-0.9 behavior).
+    static func copyKeys(in ordered: [CallTranscriptSegmentRow], direction: CallEchoDirection?) -> Set<SegmentKey> {
         let mic = ordered.filter { $0.source == .me }
         let system = ordered.filter { $0.source == .system }
         switch direction {
         case .systemCopiesMic: return copies(of: system, in: mic)
         case .micCopiesSystem: return copies(of: mic, in: system)
+        case nil: return Set(mic.filter { strictRepeat($0, of: system) }.map(SegmentKey.init))
         }
+    }
+
+    /// Conservative fallback: never suppress short interjections or text on only one source.
+    static func strictRepeat(_ segment: CallTranscriptSegmentRow, of system: [CallTranscriptSegmentRow]) -> Bool {
+        let words = tokens(segment.text)
+        guard words.count >= 5 else { return false }
+        let candidates = system.filter {
+            $0.startMs < segment.endMs + 700 && $0.endMs > segment.startMs - 700
+        }
+        guard !candidates.isEmpty else { return false }
+        let other = tokens(candidates.map(\.text).joined(separator: " "))
+        guard other.count >= 5 else { return false }
+        let set = Set(other)
+        return Double(words.filter(set.contains).count) / Double(words.count) >= 0.9
+            && candidates.contains { min($0.endMs, segment.endMs) > max($0.startMs, segment.startMs) }
     }
 
     /// A subject segment is a copy when most of its words appear in time-near reference speech that

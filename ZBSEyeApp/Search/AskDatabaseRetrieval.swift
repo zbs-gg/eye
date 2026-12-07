@@ -407,7 +407,7 @@ actor AskDatabaseRetrieval: AskRetrievalProviding {
         )
         let intervals = try CallSpeakerIntervalRow.fetchAll(
             dbc,
-            sql: "SELECT * FROM call_speaker_intervals WHERE revisionId = ? ORDER BY ordinal, id LIMIT 5000",
+            sql: "SELECT * FROM call_speaker_intervals WHERE revisionId = ? ORDER BY startMs, id",
             arguments: [speakerRevisionID]
         )
         let byCluster = Dictionary(grouping: intervals, by: \.clusterId)
