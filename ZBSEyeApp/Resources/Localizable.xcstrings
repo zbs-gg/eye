@@ -5366,6 +5366,16 @@
         }
       }
     },
+    "Unknown voice": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Голос не определён"
+          }
+        }
+      }
+    },
     "Use this model": {
       "localizations": {
         "ru": {

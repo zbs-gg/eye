@@ -79,16 +79,195 @@ final class CallConversationTests: XCTestCase {
         XCTAssertFalse(text.contains("Unrelated video"))
     }
 
-    func testDuplicateSuppressionKeepsShortAnswersAndIsReversible() {
+    func testDuplicateSuppressionWithoutDiarizationHidesMicBleedAndIsReversible() {
+        // No diarization: every phrase is on both tracks, so neither side proves direction and the
+        // legacy rule (the microphone heard the speakers) keeps the system originals.
         let text = "This is a complete repeated sentence with several words"
         let rows = [segment(1, .me, 0, 2_000, text), segment(2, .system, 0, 2_000, text),
                     segment(3, .me, 4_000, 4_500, "Yes"), segment(4, .system, 4_000, 4_500, "Yes")]
         let view = CallConversationSnapshot.make(segments: rows, speakers: [], callStartMs: 0, duration: 5, selection: .init())
-        XCTAssertEqual(view.hiddenDuplicates, 1)
-        XCTAssertEqual(view.turns.flatMap(\.segments).count, 3)
+        XCTAssertEqual(view.hiddenDuplicates, 2)
+        XCTAssertEqual(view.turns.flatMap(\.segments).map(\.source), [.system, .system])
         let original = CallConversationSnapshot.make(segments: rows, speakers: [], callStartMs: 0,
             duration: 5, selection: .init(hideDuplicates: false))
         XCTAssertEqual(original.turns.flatMap(\.segments).count, 4)
+    }
+
+    // MARK: Owner voice relayed into the system track (Krisp-style local leak)
+
+    private func interval(_ source: CallAudioSource, _ start: Int64, _ end: Int64) -> CallEvidenceSpeakerInterval {
+        .init(source: source, startMs: start, endMs: end)
+    }
+
+    private func cluster(
+        _ key: String, _ intervals: [CallEvidenceSpeakerInterval],
+        name: String? = nil, provenance: CallSpeakerNamingProvenance = .anonymous
+    ) -> CallEvidenceSpeaker {
+        .init(clusterKey: key, label: name ?? key, namingProvenance: provenance, intervals: intervals)
+    }
+
+    /// Owner talks 0-30 s and 60-70 s; the system track repeats that 10 ms later (`system:echo`).
+    /// Two remote people speak 30-60 s and 70-100 s.
+    private func leakFixture() -> (rows: [CallTranscriptSegmentRow], speakers: [CallEvidenceSpeaker]) {
+        let rows = [
+            segment(1, .me, 0, 10_000, "во первых я думаю что это будет формально прибыль"),
+            segment(2, .system, 300, 9_800, "Во-первых, я думаю, что это будет формально прибыль."),
+            segment(3, .me, 11_000, 12_000, "да точно"),
+            segment(4, .system, 11_100, 12_100, "Да, точно."),
+            segment(5, .system, 30_000, 45_000, "Слушай, отчёт надо закончить до пятницы, иначе не успеем"),
+            segment(6, .system, 45_000, 60_000, "Согласна, я возьму на себя анкету и регистрацию"),
+            segment(7, .me, 60_000, 70_000, "хорошо тогда я напишу фидбек к отчёту сегодня"),
+            segment(8, .system, 60_050, 70_000, "Хорошо, тогда я напишу фидбек к отчёту сегодня."),
+            segment(9, .system, 70_000, 100_000, "И ещё нужно проверить доступ без впн из России"),
+        ]
+        let speakers = [
+            cluster("me:S1", [interval(.me, 0, 13_000), interval(.me, 60_000, 70_000)]),
+            cluster("system:echo", [interval(.system, 300, 13_100), interval(.system, 60_050, 70_000)]),
+            cluster("system:A", [interval(.system, 30_000, 45_000), interval(.system, 70_000, 100_000)]),
+            cluster("system:B", [interval(.system, 45_000, 60_000)]),
+        ]
+        return (rows, speakers)
+    }
+
+    func testOwnerVoiceRelayedIntoSystemKeepsMicrophoneOriginal() {
+        let (rows, speakers) = leakFixture()
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        let visible = view.turns.flatMap(\.segments)
+        XCTAssertEqual(view.hiddenDuplicates, 3)
+        XCTAssertEqual(Set(visible.compactMap(\.id)), [1, 3, 5, 6, 7, 9], "system copies hide, microphone stays")
+        XCTAssertEqual(visible.count + view.hiddenDuplicates, rows.count)
+        XCTAssertEqual(view.turns.map(\.speakerLabel), ["Nik", "Speaker 1", "Speaker 2", "Nik", "Speaker 1"])
+        XCTAssertEqual(view.turns.map(\.speakerKind), [.owner, .remote, .remote, .owner, .remote])
+        XCTAssertEqual(view.turns.first?.speakerId, "owner")
+        XCTAssertFalse(view.participants.contains { $0.id == "system:echo" }, "the echo is not a separate person")
+    }
+
+    func testEchoClusterLeftoverIsUnknownVoiceNotOwnerOrNewSpeaker() {
+        var (rows, speakers) = leakFixture()
+        // A remote interjection the diarizer lumped into the echo cluster: no microphone copy text.
+        rows[1] = segment(2, .system, 300, 9_800, "мы просто созванивались вот сегодня")
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        let leftover = view.turns.first { $0.segments.contains { $0.id == 2 } }
+        XCTAssertEqual(leftover?.speakerLabel, CallSpeakerDirectory.unknownVoiceLabel)
+        XCTAssertEqual(leftover?.speakerKind, .uncertain)
+        // The confirmed copy in a system-only view still belongs to the owner.
+        let systemOnly = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(source: .system), selfDisplayName: "Nik")
+        XCTAssertEqual(systemOnly.turns.first { $0.segments.contains { $0.id == 8 } }?.speakerLabel, "Nik")
+    }
+
+    func testMicrophoneGapKeepsTheOnlyCopyAndRemoteSpeechIsNeverHidden() {
+        var (rows, speakers) = leakFixture()
+        rows.removeAll { $0.id == 7 }  // microphone dropped (headphone disconnected)
+        speakers[0] = cluster("me:S1", [interval(.me, 0, 13_000)])
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        let visible = Set(view.turns.flatMap(\.segments).compactMap(\.id))
+        XCTAssertTrue(visible.contains(8), "with no microphone copy the system text is the only record")
+        XCTAssertTrue(visible.isSuperset(of: [5, 6, 9]), "remote speech with low containment stays")
+    }
+
+    func testSingleSourceViewIsRawAndNothingIsHidden() {
+        let (rows, speakers) = leakFixture()
+        let systemOnly = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(source: .system), selfDisplayName: "Nik")
+        XCTAssertEqual(systemOnly.hiddenDuplicates, 0)
+        XCTAssertEqual(systemOnly.turns.flatMap(\.segments).count, rows.filter { $0.source == .system }.count)
+    }
+
+    func testAllMicrophoneClustersAreOneOwnerAndDoNotConsumeRemoteNumbers() {
+        var (rows, speakers) = leakFixture()
+        // Headphone reconnect split the owner's voice into a second anonymous microphone cluster.
+        speakers[0] = cluster("me:S1", [interval(.me, 0, 13_000)])
+        speakers.append(cluster("me:S2", [interval(.me, 60_000, 70_000)]))
+        rows.removeAll { $0.id == 8 }
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(Set(view.turns.filter { $0.speakerKind == .owner }.map(\.speakerLabel)), ["Nik"])
+        XCTAssertEqual(view.participants.filter { $0.kind == .owner }.count, 1)
+        XCTAssertTrue(view.turns.contains { $0.speakerLabel == "Speaker 1" })
+        XCTAssertFalse(view.turns.contains { $0.speakerLabel == "Speaker 3" })
+    }
+
+    func testManuallyNamedSecondMicrophoneVoiceStaysSeparate() {
+        var (rows, speakers) = leakFixture()
+        speakers[0] = cluster("me:S1", [interval(.me, 0, 13_000)])
+        speakers.append(cluster("me:S2", [interval(.me, 60_000, 70_000)], name: "Olga", provenance: .manual))
+        rows.removeAll { $0.id == 8 }
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(view.turns.first { $0.segments.contains { $0.id == 7 } }?.speakerLabel, "Olga")
+        XCTAssertEqual(view.turns.first { $0.segments.contains { $0.id == 1 } }?.speakerLabel, "Nik")
+    }
+
+    func testRemoteNumbersStayStableAcrossRangeAndRenames() {
+        let (rows, speakers) = leakFixture()
+        let late = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 100, selection: .init(startSeconds: 44, endSeconds: 100), selfDisplayName: "Nik")
+        XCTAssertEqual(late.turns.first { $0.segments.contains { $0.id == 6 } }?.speakerLabel, "Speaker 2",
+                       "a range that starts after Speaker 1 still calls the second voice Speaker 2")
+        var renamed = speakers
+        renamed[2] = cluster("system:A", speakers[2].intervals, name: "Маша", provenance: .manual)
+        let view = CallConversationSnapshot.make(segments: rows, speakers: renamed, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(view.turns.first { $0.segments.contains { $0.id == 5 } }?.speakerLabel, "Маша")
+        XCTAssertEqual(view.turns.first { $0.segments.contains { $0.id == 6 } }?.speakerLabel, "Speaker 2")
+    }
+
+    func testTinyRemoteClusterIsUnknownVoiceButTextStays() {
+        var (rows, speakers) = leakFixture()
+        rows.append(segment(10, .system, 101_000, 102_000, "алло меня слышно"))
+        speakers.append(cluster("system:tiny", [interval(.system, 101_000, 102_000)]))
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 200, selection: .init(), selfDisplayName: "Nik")
+        let tiny = view.turns.first { $0.segments.contains { $0.id == 10 } }
+        XCTAssertEqual(tiny?.speakerLabel, CallSpeakerDirectory.unknownVoiceLabel)
+        XCTAssertEqual(tiny?.speakerKind, .uncertain)
+        XCTAssertEqual(tiny?.text, "алло меня слышно")
+        XCTAssertFalse(view.turns.contains { $0.speakerLabel == "Speaker 3" })
+    }
+
+    func testEqualOverlapOnSystemIsUnknownVoiceNotBareSpeaker() {
+        let (rows, speakers) = leakFixture()
+        var tied = speakers
+        tied.append(cluster("system:C", [interval(.system, 45_000, 60_000)]))
+        let view = CallConversationSnapshot.make(segments: rows, speakers: tied, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        let turn = view.turns.first { $0.segments.contains { $0.id == 6 } }
+        XCTAssertEqual(turn?.speakerLabel, CallSpeakerDirectory.unknownVoiceLabel)
+        XCTAssertEqual(turn?.speakerKind, .uncertain)
+        XCTAssertNil(turn?.speakerId)
+    }
+
+    func testMicrophoneHearingSpeakersStillHidesTheMicrophoneCopy() {
+        // No headphones: remote voices leak into the microphone. The system track is the original.
+        let rows = [
+            segment(1, .me, 0, 3_000, "Let's ship Eye zero point nine."),
+            segment(2, .system, 4_000, 9_000, "Sounds good, we will verify the release checklist today."),
+            segment(3, .me, 4_100, 8_900, "Sounds good, we will verify the release checklist today."),
+        ]
+        let speakers = [
+            cluster("me:0", [interval(.me, 0, 3_000), interval(.me, 4_100, 8_900)]),
+            cluster("system:0", [interval(.system, 4_000, 9_000)], name: "Alice", provenance: .currentCall),
+        ]
+        let view = CallConversationSnapshot.make(segments: rows, speakers: speakers, callStartMs: 0,
+            duration: 10, selection: .init(), selfDisplayName: "Nik")
+        XCTAssertEqual(view.hiddenDuplicates, 1)
+        XCTAssertEqual(view.turns.map(\.speakerLabel), ["Nik", "Alice"])
+        XCTAssertEqual(view.turns.last?.segments.first?.source, .system)
+    }
+
+    func testRemoteVoiceSampleAvoidsMomentsTheOwnerSpeaks() {
+        let (rows, speakers) = leakFixture()
+        var withOverlap = speakers
+        // Remote A's longest interval collides with the owner; the sample must use a clean one.
+        withOverlap[2] = cluster("system:A", [interval(.system, 30_000, 45_000), interval(.system, 55_000, 100_000)])
+        let view = CallConversationSnapshot.make(segments: rows, speakers: withOverlap, callStartMs: 0,
+            duration: 100, selection: .init(), selfDisplayName: "Nik")
+        let sample = view.participants.first { $0.id == "system:A" }
+        XCTAssertEqual(sample?.sampleStartSeconds, 30)
     }
 
     func testOverlappingEqualSpeakerEvidenceStaysUnknown() {

@@ -182,9 +182,11 @@ struct CallEvidenceSpeakerInterval: Codable, Sendable, Equatable {
 
 struct CallEvidenceSpeaker: Codable, Sendable, Equatable {
     let clusterKey: String
-    let label: String
+    var label: String
     let namingProvenance: CallSpeakerNamingProvenance
     let intervals: [CallEvidenceSpeakerInterval]
+    /// Same labeling as transcript turns (`CallSpeakerDirectory`); nil only for legacy payloads.
+    var kind: CallSpeakerKind? = nil
 }
 
 struct CallEvidenceSpeakerRevision: Codable, Sendable, Equatable {
@@ -263,6 +265,9 @@ struct CallEvidenceTranscriptPage: Codable, Sendable, Equatable {
 struct CallEvidenceTranscriptTurn: Codable, Sendable, Equatable {
     let ordinal: Int
     let speaker: String
+    /// Stable for the whole Call: `owner`, a cluster key, or nil for an undetermined voice.
+    let speakerId: String?
+    let speakerKind: CallSpeakerKind
     let source: CallAudioSource
     let startClock: String
     let startMs: Int64
@@ -653,6 +658,7 @@ actor CallEvidenceQueryService {
             revisionRow, bookmarkCount, chunkRows, contextRow,
             speakerRevisionRow, speakerClusterRows, speakerIntervalRows, latestSpeakerState
         ) = extra
+        let selfName = try await database.pool.read { db in try Self.selfSpeakerName(db) }
         let sourceGaps = page.sourceGaps
         let sources = CallAudioSource.allCasesForEvidence.map { source in
             Self.sourceProjection(source: source, spans: page.sourceSpans, gaps: sourceGaps)
@@ -692,7 +698,8 @@ actor CallEvidenceQueryService {
             preferredSpeakerRevision: Self.speakerProjection(
                 revision: speakerRevisionRow,
                 clusters: speakerClusterRows,
-                intervals: speakerIntervalRows
+                intervals: speakerIntervalRows,
+                selfDisplayName: selfName
             ),
             speakerStatus: Self.speakerStatus(
                 call: page.call,
@@ -977,15 +984,7 @@ actor CallEvidenceQueryService {
             } else {
                 speakers = []
             }
-            let selfName: String?
-            if (try? db.tableExists("call_speaker_profiles")) == true {
-                selfName = try String.fetchOne(
-                    db,
-                    sql: "SELECT displayName FROM call_speaker_profiles WHERE isSelf = 1 LIMIT 1"
-                )
-            } else {
-                selfName = nil
-            }
+            let selfName = try Self.selfSpeakerName(db)
             let selection: CallConversationSelection
             if selector == .preferred,
                (try? db.tableExists("call_conversation_settings")) == true,
@@ -1018,6 +1017,8 @@ actor CallEvidenceQueryService {
                 CallEvidenceTranscriptTurn(
                     ordinal: sliceStart + idx,
                     speaker: turn.speakerLabel,
+                    speakerId: turn.speakerId,
+                    speakerKind: turn.speakerKind,
                     source: turn.segments.first?.source ?? .system,
                     startClock: CallConversationSnapshot.shortClock(turn.startSeconds),
                     startMs: call.startTs + Int64((turn.startSeconds * 1_000).rounded()),
@@ -1363,15 +1364,24 @@ actor CallEvidenceQueryService {
         )
     }
 
+    private static func selfSpeakerName(_ db: Database) throws -> String? {
+        guard (try? db.tableExists("call_speaker_profiles")) == true else { return nil }
+        return try String.fetchOne(
+            db,
+            sql: "SELECT displayName FROM call_speaker_profiles WHERE isSelf = 1 LIMIT 1"
+        )
+    }
+
     private static func speakerProjection(
         revision: CallSpeakerRevisionRow?,
         clusters: [CallSpeakerClusterRow],
-        intervals: [CallSpeakerIntervalRow]
+        intervals: [CallSpeakerIntervalRow],
+        selfDisplayName: String? = nil
     ) -> CallEvidenceSpeakerRevision? {
         guard let revision, let revisionID = revision.id else { return nil }
         let retainedIntervals = Array(intervals.prefix(Self.maximumSpeakerIntervals))
         let byCluster = Dictionary(grouping: retainedIntervals, by: \.clusterId)
-        let speakers = clusters.compactMap { cluster -> CallEvidenceSpeaker? in
+        let rawSpeakers = clusters.compactMap { cluster -> CallEvidenceSpeaker? in
             guard let clusterID = cluster.id else { return nil }
             return CallEvidenceSpeaker(
                 clusterKey: cluster.clusterKey,
@@ -1381,6 +1391,18 @@ actor CallEvidenceQueryService {
                     CallEvidenceSpeakerInterval(source: $0.source, startMs: $0.startMs, endMs: $0.endMs)
                 }
             )
+        }
+        let trimmedSelf = selfDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let directory = CallSpeakerDirectory(
+            speakers: rawSpeakers,
+            selfDisplayName: (trimmedSelf?.isEmpty == false) ? trimmedSelf : nil
+        )
+        let speakers = rawSpeakers.map { speaker -> CallEvidenceSpeaker in
+            guard let entry = directory.entry(for: speaker.clusterKey) else { return speaker }
+            var labeled = speaker
+            labeled.label = entry.label
+            labeled.kind = entry.kind
+            return labeled
         }
         return CallEvidenceSpeakerRevision(
             revisionId: CallEvidenceIdentifier.speakerRevision(revisionID),

@@ -46,6 +46,19 @@ struct CallConversationSelection: Codable, Equatable, Sendable {
     }
 }
 
+/// Who a projected turn belongs to. `uncertain` is an honest "we could not tell", never a guess.
+enum CallSpeakerKind: String, Codable, Sendable {
+    case owner, remote, uncertain
+}
+
+/// Which track carries a copy of the other. Decided once per Call from evidence, never per turn.
+enum CallEchoDirection: Sendable, Equatable {
+    /// The system track contains the owner's microphone (local relay such as a virtual-mic app).
+    case systemCopiesMic
+    /// The microphone hears remote audio (speakers without headphones). Legacy default.
+    case micCopiesSystem
+}
+
 struct CallConversationTurn: Identifiable, Equatable, Sendable {
     let id: Int64
     let segments: [CallTranscriptSegmentRow]
@@ -55,6 +68,9 @@ struct CallConversationTurn: Identifiable, Equatable, Sendable {
     let startSeconds: Double
     let endSeconds: Double
     let text: String
+    var speakerKind: CallSpeakerKind = .uncertain
+    /// Stable for the whole Call: `owner` for the owner, the canonical cluster key otherwise.
+    var speakerId: String? = nil
 }
 
 struct CallConversationParticipant: Identifiable, Equatable, Sendable {
@@ -65,6 +81,165 @@ struct CallConversationParticipant: Identifiable, Equatable, Sendable {
     let sampleSource: CallAudioSource
     let sampleStartSeconds: Double
     let sampleEndSeconds: Double
+    var kind: CallSpeakerKind = .remote
+}
+
+/// One deterministic labeling of diarized clusters for the whole Call. UI, Markdown, MCP turns and
+/// `get_call` all read labels from here, so the same voice never has two names. Pure and read-time:
+/// nothing is written to the database, and every rule depends only on full-Call evidence, so labels
+/// do not shift with the selected range, source filter, duplicate filter, or renames.
+struct CallSpeakerDirectory: Sendable {
+    struct Entry: Sendable, Equatable {
+        let canonicalKey: String
+        let label: String
+        let kind: CallSpeakerKind
+    }
+
+    /// A remote cluster this small is too thin to trust as a separate person.
+    static let fragmentMaximumMs: Int64 = 60_000
+    static let fragmentMaximumShare = 0.03
+    /// A system cluster mostly overlapping the owner's microphone is the owner's own voice.
+    static let echoClusterMinimumShare = 0.7
+    /// Minimum share of microphone speech repeated on the system track before echo folding.
+    static let echoDirectionMinimumShare = 0.5
+
+    static var unknownVoiceLabel: String { String(localized: "Unknown voice") }
+
+    let entries: [String: Entry]
+    let ownerKey: String?
+    let ownerLabel: String
+    let direction: CallEchoDirection?
+    let micUnion: [(Int64, Int64)]
+
+    init(speakers: [CallEvidenceSpeaker], selfDisplayName: String?) {
+        func duration(_ speaker: CallEvidenceSpeaker) -> Int64 {
+            speaker.intervals.reduce(0) { $0 + max(0, $1.endMs - $1.startMs) }
+        }
+        func isMicrophone(_ speaker: CallEvidenceSpeaker) -> Bool {
+            speaker.clusterKey.hasPrefix("me:")
+                || (!speaker.intervals.isEmpty && speaker.intervals.allSatisfy { $0.source == .me })
+        }
+        let mic = speakers.filter(isMicrophone)
+        let remote = speakers.filter { !isMicrophone($0) }
+        let micUnion = Self.union(mic.flatMap(\.intervals).filter { $0.source == .me }.map { ($0.startMs, $0.endMs) })
+        let systemUnion = Self.union(remote.flatMap(\.intervals).filter { $0.source == .system }.map { ($0.startMs, $0.endMs) })
+        let micLength = Self.length(micUnion)
+        let systemLength = Self.length(systemUnion)
+        let shared = Self.overlap(micUnion, systemUnion)
+        let micShare = micLength > 0 ? Double(shared) / Double(micLength) : 0
+        let systemShare = systemLength > 0 ? Double(shared) / Double(systemLength) : 0
+        let direction: CallEchoDirection?
+        if micLength == 0 || systemLength == 0 {
+            direction = nil
+        } else {
+            direction = micShare > systemShare ? .systemCopiesMic : .micCopiesSystem
+        }
+
+        let byDurationDescending: (CallEvidenceSpeaker, CallEvidenceSpeaker) -> Bool = {
+            let (a, b) = (duration($0), duration($1))
+            return a != b ? a > b : $0.clusterKey < $1.clusterKey
+        }
+        let owner = mic.sorted(by: byDurationDescending).first
+        let ownerLabel: String
+        if let owner, owner.namingProvenance != .anonymous {
+            ownerLabel = owner.label
+        } else if let named = mic.sorted(by: byDurationDescending).first(where: { $0.namingProvenance == .currentCall }) {
+            ownerLabel = named.label
+        } else {
+            ownerLabel = selfDisplayName ?? String(localized: "Me")
+        }
+
+        var entries: [String: Entry] = [:]
+        for cluster in mic {
+            if let owner, cluster.clusterKey != owner.clusterKey, cluster.namingProvenance == .manual,
+               cluster.label.caseInsensitiveCompare(ownerLabel) != .orderedSame {
+                // A deliberately named second voice on the same microphone (shared room mic).
+                entries[cluster.clusterKey] = Entry(canonicalKey: cluster.clusterKey, label: cluster.label, kind: .remote)
+            } else {
+                entries[cluster.clusterKey] = Entry(
+                    canonicalKey: owner?.clusterKey ?? cluster.clusterKey, label: ownerLabel, kind: .owner
+                )
+            }
+        }
+
+        let echoAllowed = direction == .systemCopiesMic && micShare >= Self.echoDirectionMinimumShare
+        var echoKeys = Set<String>()
+        if echoAllowed {
+            for cluster in remote {
+                let length = duration(cluster)
+                guard length > 0 else { continue }
+                let own = Self.union(cluster.intervals.map { ($0.startMs, $0.endMs) })
+                if Double(Self.overlap(own, micUnion)) / Double(length) >= Self.echoClusterMinimumShare {
+                    echoKeys.insert(cluster.clusterKey)
+                }
+            }
+        }
+        let people = remote.filter { !echoKeys.contains($0.clusterKey) }
+        let remoteTotal = people.reduce(Int64(0)) { $0 + duration($1) }
+        let isFragment: (CallEvidenceSpeaker) -> Bool = {
+            let length = duration($0)
+            return length < Self.fragmentMaximumMs && Double(length) < Self.fragmentMaximumShare * Double(remoteTotal)
+        }
+        let numbered = people.filter { !isFragment($0) }.sorted {
+            let a = $0.intervals.map(\.startMs).min() ?? .max
+            let b = $1.intervals.map(\.startMs).min() ?? .max
+            return a != b ? a < b : $0.clusterKey < $1.clusterKey
+        }
+        for (index, cluster) in numbered.enumerated() {
+            let label = cluster.namingProvenance != .anonymous
+                ? cluster.label : String(localized: "Speaker \(index + 1)")
+            entries[cluster.clusterKey] = Entry(canonicalKey: cluster.clusterKey, label: label, kind: .remote)
+        }
+        for cluster in people where isFragment(cluster) {
+            let named = cluster.namingProvenance != .anonymous
+            entries[cluster.clusterKey] = Entry(
+                canonicalKey: cluster.clusterKey,
+                label: named ? cluster.label : Self.unknownVoiceLabel,
+                kind: named ? .remote : .uncertain
+            )
+        }
+        for cluster in remote where echoKeys.contains(cluster.clusterKey) {
+            if cluster.namingProvenance != .anonymous {
+                entries[cluster.clusterKey] = Entry(canonicalKey: cluster.clusterKey, label: cluster.label, kind: .remote)
+            } else if let owner {
+                entries[cluster.clusterKey] = Entry(canonicalKey: owner.clusterKey, label: ownerLabel, kind: .owner)
+            }
+        }
+
+        self.entries = entries
+        self.ownerKey = owner?.clusterKey
+        self.ownerLabel = ownerLabel
+        self.direction = direction
+        self.micUnion = micUnion
+    }
+
+    func entry(for clusterKey: String) -> Entry? { entries[clusterKey] }
+
+    static func union(_ ranges: [(Int64, Int64)]) -> [(Int64, Int64)] {
+        var merged: [(Int64, Int64)] = []
+        for range in ranges.filter({ $0.1 > $0.0 }).sorted(by: { $0.0 < $1.0 }) {
+            if let last = merged.last, range.0 <= last.1 {
+                merged[merged.count - 1].1 = max(last.1, range.1)
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
+    static func length(_ ranges: [(Int64, Int64)]) -> Int64 {
+        ranges.reduce(0) { $0 + ($1.1 - $1.0) }
+    }
+
+    /// Both inputs must already be merged and sorted (see `union`).
+    static func overlap(_ a: [(Int64, Int64)], _ b: [(Int64, Int64)]) -> Int64 {
+        var i = 0, j = 0, total: Int64 = 0
+        while i < a.count, j < b.count {
+            total += max(0, min(a[i].1, b[j].1) - max(a[i].0, b[j].0))
+            if a[i].1 < b[j].1 { i += 1 } else { j += 1 }
+        }
+        return total
+    }
 }
 
 struct CallConversationSnapshot: Sendable {
@@ -82,93 +257,201 @@ struct CallConversationSnapshot: Sendable {
     ) -> Self {
         let trimmedSelfName = selfDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSelfName = (trimmedSelfName?.isEmpty == false) ? trimmedSelfName : nil
+        let directory = CallSpeakerDirectory(speakers: speakers, selfDisplayName: resolvedSelfName)
         let selection = selection.clamped(to: duration)
         let lower = callStartMs + Int64(selection.startSeconds * 1_000)
         let upper = callStartMs + Int64((selection.endSeconds ?? duration) * 1_000)
-        let eligible = segments.filter {
+        let ordered = segments.sorted { ($0.startMs, $0.ordinal) < ($1.startMs, $1.ordinal) }
+        let eligible = ordered.filter {
             selection.source.includes($0.source) && $0.endMs > lower && $0.startMs < upper
-        }.sorted { ($0.startMs, $0.ordinal) < ($1.startMs, $1.ordinal) }
-        let system = eligible.filter { $0.source == .system }
+        }
+        // Echo copies are only hidden when both tracks are shown; a single-source view stays raw.
+        // Detection itself always runs: it also decides who the leftovers of an echo cluster are.
+        let direction = directory.direction ?? echoDirection(from: ordered)
+        let detectedCopies = copyKeys(in: ordered, direction: direction)
+        let copies: Set<SegmentKey> = selection.hideDuplicates && selection.source == .combined
+            ? detectedCopies : []
         var hidden = 0
         let visible = eligible.filter { segment in
-            guard selection.hideDuplicates, segment.source == .me,
-                  isDuplicate(segment, of: system) else { return true }
+            guard copies.contains(SegmentKey(segment)) else { return true }
             hidden += 1
             return false
         }
-        let assigned = visible.map { ($0, speaker(for: $0, among: speakers)) }
-        var keys: [String] = []
-        for (_, speaker) in assigned {
-            if let key = speaker?.clusterKey, !keys.contains(key) { keys.append(key) }
-        }
-        let meClusterKeys = keys.filter { $0.hasPrefix("me:") }
-        var anonymousRemoteOrdinal = 0
-        let participants = keys.enumerated().compactMap { index, key -> CallConversationParticipant? in
-            guard let speaker = speakers.first(where: { $0.clusterKey == key }),
-                  let sample = speaker.intervals.filter({
-                      selection.source.includes($0.source) && $0.endMs > lower && $0.startMs < upper
-                  }).max(by: { $0.endMs - $0.startMs < $1.endMs - $1.startMs }) else { return nil }
-            let start = max(lower, sample.startMs)
-            let resolvedLabel: String
-            if speaker.namingProvenance != .anonymous {
-                resolvedLabel = speaker.label
-            } else if key.hasPrefix("me:"), meClusterKeys.first == key, let resolvedSelfName {
-                resolvedLabel = resolvedSelfName
-            } else {
-                anonymousRemoteOrdinal += 1
-                resolvedLabel = String(localized: "Speaker \(anonymousRemoteOrdinal)")
+
+        struct Resolved { let key: String?; let label: String; let kind: CallSpeakerKind }
+        func resolve(_ segment: CallTranscriptSegmentRow) -> Resolved {
+            guard !speakers.isEmpty else {
+                return segment.source == .me
+                    ? Resolved(key: nil, label: directory.ownerLabel, kind: .owner)
+                    : Resolved(key: nil, label: String(localized: "Speaker 1"), kind: .remote)
             }
+            let raw = speaker(for: segment, among: speakers)
+            if segment.source == .me {
+                if let raw, let entry = directory.entry(for: raw.clusterKey), entry.kind == .remote {
+                    return Resolved(key: entry.canonicalKey, label: entry.label, kind: .remote)
+                }
+                // Everything on the owner's microphone is the owner unless deliberately named otherwise.
+                return Resolved(key: directory.ownerKey, label: directory.ownerLabel, kind: .owner)
+            }
+            if let raw, let entry = directory.entry(for: raw.clusterKey) {
+                // An echo cluster mixes the owner's relayed voice with remote interjections the
+                // diarizer lumped in. Only a text-confirmed copy is the owner; the rest is unknown.
+                if entry.kind == .owner, !detectedCopies.contains(SegmentKey(segment)) {
+                    return Resolved(key: nil, label: CallSpeakerDirectory.unknownVoiceLabel, kind: .uncertain)
+                }
+                return Resolved(key: entry.canonicalKey, label: entry.label, kind: entry.kind)
+            }
+            return Resolved(key: nil, label: CallSpeakerDirectory.unknownVoiceLabel, kind: .uncertain)
+        }
+        let assigned = visible.map { ($0, resolve($0)) }
+        var keys: [String] = []
+        for (_, resolved) in assigned {
+            if let key = resolved.key, !keys.contains(key) { keys.append(key) }
+        }
+        let participants = keys.enumerated().compactMap { index, key -> CallConversationParticipant? in
+            guard let speaker = speakers.first(where: { $0.clusterKey == key }) else { return nil }
+            let entry = directory.entry(for: key)
+            let kind = entry?.kind ?? .remote
+            let members = speakers.filter { directory.entry(for: $0.clusterKey)?.canonicalKey == key }
+            let candidates = (members.isEmpty ? [speaker] : members).flatMap(\.intervals).filter {
+                selection.source.includes($0.source) && $0.endMs > lower && $0.startMs < upper
+            }
+            // A voice sample must be that voice alone: for remote voices, skip moments the owner speaks.
+            let clean = kind == .owner ? candidates : candidates.filter { interval in
+                CallSpeakerDirectory.overlap([(interval.startMs, interval.endMs)], directory.micUnion) == 0
+            }
+            let longest: (CallEvidenceSpeakerInterval, CallEvidenceSpeakerInterval) -> Bool = {
+                $0.endMs - $0.startMs < $1.endMs - $1.startMs
+            }
+            guard let sample = clean.max(by: longest) ?? candidates.max(by: longest) else { return nil }
+            let start = max(lower, sample.startMs)
             return .init(
                 speaker: speaker,
-                label: resolvedLabel,
+                label: entry?.label ?? speaker.label,
                 index: index, sampleSource: sample.source, sampleStartSeconds: Double(start - callStartMs) / 1_000,
-                sampleEndSeconds: Double(min(upper, min(sample.endMs, start + 8_000)) - callStartMs) / 1_000
+                sampleEndSeconds: Double(min(upper, min(sample.endMs, start + 8_000)) - callStartMs) / 1_000,
+                kind: kind
             )
         }
         var groups: [[CallTranscriptSegmentRow]] = []
         var groupKeys: [String?] = []
-        for (segment, speaker) in assigned {
-            let groupingKey = speaker?.clusterKey ?? (speakers.isEmpty ? "source:\(segment.source.rawValue)" : nil)
+        var groupResolved: [Resolved] = []
+        for (segment, resolved) in assigned {
+            let groupingKey = resolved.key ?? (speakers.isEmpty ? "source:\(segment.source.rawValue)" : nil)
             if let last = groups.last, let tail = last.last,
                groupKeys.last! == groupingKey, tail.source == segment.source,
                segment.startMs - tail.endMs <= 1_800,
                segment.endMs - last[0].startMs <= 45_000 {
                 groups[groups.count - 1].append(segment)
             } else {
-                groups.append([segment]); groupKeys.append(groupingKey)
+                groups.append([segment]); groupKeys.append(groupingKey); groupResolved.append(resolved)
             }
         }
         let turns = groups.enumerated().map { index, group in
             let first = group[0]
             let key = groupKeys[index]
+            let resolved = groupResolved[index]
             let participant = participants.first { $0.id == key }
-            let fallbackLabel: String
-            let fallbackIndex: Int?
+            let colorIndex: Int?
             if let participant {
-                fallbackLabel = participant.label
-                fallbackIndex = participant.index
-            } else if first.source == .me {
-                fallbackLabel = resolvedSelfName ?? String(localized: "Me")
-                fallbackIndex = 0
+                colorIndex = participant.index
+            } else if resolved.kind == .owner {
+                colorIndex = 0
             } else if speakers.isEmpty {
-                fallbackLabel = String(localized: "Speaker 1")
-                fallbackIndex = 1
+                colorIndex = 1
             } else {
-                fallbackLabel = String(localized: "Speaker")
-                fallbackIndex = nil
+                colorIndex = nil
             }
             return CallConversationTurn(
                 id: first.id ?? Int64(first.ordinal), segments: group,
                 speakerKey: participant != nil ? key : nil,
-                speakerLabel: fallbackLabel,
-                speakerIndex: fallbackIndex,
+                speakerLabel: resolved.label,
+                speakerIndex: colorIndex,
                 startSeconds: max(selection.startSeconds, Double(first.startMs - callStartMs) / 1_000),
                 endSeconds: min(selection.endSeconds ?? duration,
                     Double((group.map(\.endMs).max() ?? first.endMs) - callStartMs) / 1_000),
-                text: group.map(\.text).joined(separator: " ")
+                text: group.map(\.text).joined(separator: " "),
+                speakerKind: resolved.kind,
+                speakerId: resolved.kind == .owner ? "owner" : resolved.key
             )
         }
         return Self(turns: turns, participants: participants, hiddenDuplicates: hidden, callStartMs: callStartMs)
+    }
+
+    struct SegmentKey: Hashable {
+        let source: CallAudioSource
+        let ordinal: Int
+        let startMs: Int64
+        init(_ segment: CallTranscriptSegmentRow) {
+            source = segment.source; ordinal = segment.ordinal; startMs = segment.startMs
+        }
+    }
+
+    static let echoWindowMs: Int64 = 1_500
+
+    /// Without diarization, decide direction from text: whichever track mostly repeats the other is the copy.
+    static func echoDirection(from ordered: [CallTranscriptSegmentRow]) -> CallEchoDirection {
+        let mic = ordered.filter { $0.source == .me }
+        let system = ordered.filter { $0.source == .system }
+        guard !mic.isEmpty, !system.isEmpty else { return .micCopiesSystem }
+        let micRepeated = Double(copies(of: mic, in: system).count) / Double(mic.count)
+        let systemRepeated = Double(copies(of: system, in: mic).count) / Double(system.count)
+        return micRepeated > systemRepeated ? .systemCopiesMic : .micCopiesSystem
+    }
+
+    /// The copy side never wins: its matching segments are hidden, the original stays.
+    static func copyKeys(in ordered: [CallTranscriptSegmentRow], direction: CallEchoDirection) -> Set<SegmentKey> {
+        let mic = ordered.filter { $0.source == .me }
+        let system = ordered.filter { $0.source == .system }
+        switch direction {
+        case .systemCopiesMic: return copies(of: system, in: mic)
+        case .micCopiesSystem: return copies(of: mic, in: system)
+        }
+    }
+
+    /// A subject segment is a copy when most of its words appear in time-near reference speech that
+    /// actually overlaps it. Whisper splits the two tracks differently, so boundaries are padded and
+    /// containment, not equality, is measured. Reference segments must be sorted by start.
+    static func copies(
+        of subject: [CallTranscriptSegmentRow], in reference: [CallTranscriptSegmentRow]
+    ) -> Set<SegmentKey> {
+        guard !subject.isEmpty, !reference.isEmpty else { return [] }
+        let referenceTokens = reference.map { Set(tokens($0.text)) }
+        let longestReference = reference.map { $0.endMs - $0.startMs }.max() ?? 0
+        var result = Set<SegmentKey>()
+        for segment in subject {
+            let windowStart = segment.startMs - echoWindowMs
+            let windowEnd = segment.endMs + echoWindowMs
+            var low = 0, high = reference.count
+            let searchFrom = windowStart - longestReference
+            while low < high {
+                let mid = (low + high) / 2
+                if reference[mid].startMs < searchFrom { low = mid + 1 } else { high = mid }
+            }
+            var nearbyTokens = Set<String>()
+            var nearbyRanges: [(Int64, Int64)] = []
+            var index = low
+            while index < reference.count, reference[index].startMs < windowEnd {
+                if reference[index].endMs > windowStart {
+                    nearbyTokens.formUnion(referenceTokens[index])
+                    nearbyRanges.append((reference[index].startMs, reference[index].endMs))
+                }
+                index += 1
+            }
+            guard !nearbyRanges.isEmpty else { continue }
+            let words = tokens(segment.text)
+            guard !words.isEmpty else { continue }
+            let containment = Double(words.filter(nearbyTokens.contains).count) / Double(words.count)
+            let span = max(1, segment.endMs - segment.startMs)
+            let timeOverlap = Double(CallSpeakerDirectory.overlap(
+                [(segment.startMs, segment.endMs)], CallSpeakerDirectory.union(nearbyRanges)
+            )) / Double(span)
+            let isCopy = words.count >= 3
+                ? containment >= 0.6 && timeOverlap >= 0.3
+                : containment == 1 && timeOverlap >= 0.5
+            if isCopy { result.insert(SegmentKey(segment)) }
+        }
+        return result
     }
 
     static func speaker(for segment: CallTranscriptSegmentRow, among speakers: [CallEvidenceSpeaker]) -> CallEvidenceSpeaker? {
@@ -180,21 +463,6 @@ struct CallConversationSnapshot: Sendable {
         }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
         guard let best = ranked.first, ranked.count == 1 || best.1 > ranked[1].1 else { return nil }
         return best.0
-    }
-
-    /// Conservative: never suppress short interjections or text on only one source.
-    static func isDuplicate(_ segment: CallTranscriptSegmentRow, of system: [CallTranscriptSegmentRow]) -> Bool {
-        let words = tokens(segment.text)
-        guard words.count >= 5 else { return false }
-        let candidates = system.filter {
-            $0.startMs < segment.endMs + 700 && $0.endMs > segment.startMs - 700
-        }
-        guard !candidates.isEmpty else { return false }
-        let other = tokens(candidates.map(\.text).joined(separator: " "))
-        guard other.count >= 5 else { return false }
-        let set = Set(other)
-        return Double(words.filter(set.contains).count) / Double(words.count) >= 0.9
-            && candidates.contains { min($0.endMs, segment.endMs) > max($0.startMs, segment.startMs) }
     }
 
     static func tokens(_ text: String) -> [String] {
