@@ -17,10 +17,13 @@ enum SystemAudioTapTarget: Equatable, Sendable {
     }
 }
 
+enum SystemAudioTapStopReason: Sendable, Equatable {
+    case unavailable
+    case ownerProcessesChanged
+}
+
 enum SystemAudioOwnerTapPolicy {
     static let featureFlagKey = "zbseye.audio.ownerScopedSystemAudio"
-    static let silenceFallbackThresholdMs: Int64 = 10_000
-    static let audiblePeakThreshold: Float = 0.000_5
 
     static func resolveTarget(
         ownerBundleID: String?,
@@ -46,18 +49,11 @@ enum SystemAudioOwnerTapPolicy {
         return .global
     }
 
-    struct SilenceWatchdog: Sendable, Equatable {
-        private(set) var silentSinceMs: Int64?
-
-        mutating func record(peak: Float, ownerOutputActive: Bool, nowMs: Int64) -> Bool {
-            if peak >= SystemAudioOwnerTapPolicy.audiblePeakThreshold || !ownerOutputActive {
-                silentSinceMs = nil
-                return false
-            }
-            let started = silentSinceMs ?? nowMs
-            silentSinceMs = started
-            return (nowMs - started) >= SystemAudioOwnerTapPolicy.silenceFallbackThresholdMs
-        }
+    static func shouldRebuildOwnerTap(
+        tappedObjectIDs: Set<UInt32>,
+        currentObjectIDs: Set<UInt32>
+    ) -> Bool {
+        !currentObjectIDs.isSubset(of: tappedObjectIDs)
     }
 }
 

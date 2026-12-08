@@ -256,22 +256,40 @@ final class AudioCaptureSafetyTests: XCTestCase {
         )
     }
 
-    func testOwnerTapSilenceWatchdogTriggersOnlyOnSustainedSilenceWithActiveOwnerOutput() {
-        var watchdog = SystemAudioOwnerTapPolicy.SilenceWatchdog()
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 1_000))
-        XCTAssertFalse(watchdog.record(peak: 0.000_1, ownerOutputActive: true, nowMs: 10_999))
-        XCTAssertTrue(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 11_000))
+    func testOwnerTapRebuildPolicyIgnoresDisappearingHelpersAndRebuildsOnlyOnNewProcesses() {
+        XCTAssertFalse(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [42, 99],
+                currentObjectIDs: [42, 99]
+            )
+        )
+        // Disappearing or idle helper tabs must not trigger a teardown/restart cycle.
+        XCTAssertFalse(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [42, 99],
+                currentObjectIDs: [42]
+            )
+        )
+        XCTAssertFalse(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [42],
+                currentObjectIDs: []
+            )
+        )
 
-        // An audible buffer resets the timer.
-        XCTAssertFalse(watchdog.record(peak: 0.01, ownerOutputActive: true, nowMs: 12_000))
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 15_000))
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 24_999))
-        XCTAssertTrue(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 25_000))
-
-        // Silence when owner output is inactive (remote side quiet) never triggers fallback.
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: false, nowMs: 26_000))
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: false, nowMs: 50_000))
-        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 51_000))
+        // A genuinely new CoreAudio process object under the owner requires refresh.
+        XCTAssertTrue(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [42],
+                currentObjectIDs: [42, 99]
+            )
+        )
+        XCTAssertTrue(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [42],
+                currentObjectIDs: [100]
+            )
+        )
     }
 
     @MainActor

@@ -2336,12 +2336,12 @@ actor MeetingDetector {
     static func ownerAudioProcessObjects(
         forOwnerBundleID ownerBundleID: String,
         runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
-    ) -> (objectIDs: [AudioObjectID], outputActive: Bool) {
+    ) -> [AudioObjectID] {
         let trimmed = ownerBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !CallAudioAutomaticOwnerRolePolicy.isKrispRelayBundleID(trimmed),
               let objects = processObjects() else {
-            return ([], false)
+            return []
         }
         let bundleIDsByPID = Dictionary(
             runningApplications.map { ($0.pid, $0.bundleID) },
@@ -2349,7 +2349,6 @@ actor MeetingDetector {
         )
         let currentPID = Int32(ProcessInfo.processInfo.processIdentifier)
         var matching: [AudioObjectID] = []
-        var anyOutputActive = false
         for object in objects {
             guard let pid = pidOf(object), pid > 0,
                   let owner = resolveOwner(
@@ -2363,11 +2362,8 @@ actor MeetingDetector {
                 continue
             }
             matching.append(object)
-            if runningState(object, selector: kAudioProcessPropertyIsRunningOutput) == true {
-                anyOutputActive = true
-            }
         }
-        return (matching.sorted(), anyOutputActive)
+        return matching.sorted()
     }
 
     private static func resolveOwner(

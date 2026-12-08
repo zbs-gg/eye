@@ -17,7 +17,6 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     private let config: AudioConfig
     private let ownerBundleID: String?
     private let forceOwnerTap: Bool
-    private var forcedGlobalFallback = false
     private let lifecycle: SystemAudioCaptureLifecycle<SystemAudioTapSession>
     private let frameAdmission = SystemAudioFrameAdmission<
         SystemAudioTapSession,
@@ -34,6 +33,9 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     /// The aggregate device or tap became unavailable mid-run. The feed is
     /// closed and AudioCoordinator may rebuild the complete tap session.
     var onStreamStopped: (@Sendable () -> Void)?
+    /// The owner application spawned an additional CoreAudio process object mid-call;
+    /// callers should rebuild the owner tap immediately without a retry sleep.
+    var onOwnerTapRefreshNeeded: (@Sendable () -> Void)?
 
     @MainActor
     init(config: AudioConfig, ownerBundleID: String? = nil, forceOwnerTap: Bool = false) {
@@ -41,11 +43,6 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
         self.ownerBundleID = ownerBundleID
         self.forceOwnerTap = forceOwnerTap
         self.lifecycle = SystemAudioCaptureLifecycle()
-    }
-
-    @MainActor
-    func forceGlobalFallback() {
-        forcedGlobalFallback = true
     }
 
     var latestAcceptedIngressSequence: Int64? {
@@ -83,16 +80,16 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
             }
 
             let runningApplications = MeetingDetector.runningApplicationsSnapshot()
-            let ownerTapAllowed = !forcedGlobalFallback
-                && (forceOwnerTap || UserDefaults.standard.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey))
+            let ownerTapAllowed = forceOwnerTap
+                || UserDefaults.standard.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey)
             let session = try await SystemAudioTapSession.create(
                 publisher: sink.publisher,
                 ownerBundleID: ownerTapAllowed ? ownerBundleID : nil,
                 ownerTapEnabled: ownerTapAllowed,
                 runningApplications: runningApplications,
-                becameUnavailable: { [weak self] session in
+                becameUnavailable: { [weak self] session, reason in
                     DispatchQueue.main.async {
-                        self?.sessionBecameUnavailable(session)
+                        self?.sessionBecameUnavailable(session, reason: reason)
                     }
                 }
             )
@@ -176,12 +173,20 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     }
 
     @MainActor
-    private func sessionBecameUnavailable(_ unavailable: SystemAudioTapSession) {
+    private func sessionBecameUnavailable(
+        _ unavailable: SystemAudioTapSession,
+        reason: SystemAudioTapStopReason
+    ) {
         guard running, session === unavailable else { return }
         let teardown = stop()
         Task { @MainActor [weak self] in
             _ = await teardown?.value
-            self?.onStreamStopped?()
+            switch reason {
+            case .ownerProcessesChanged:
+                (self?.onOwnerTapRefreshNeeded ?? self?.onStreamStopped)?()
+            case .unavailable:
+                self?.onStreamStopped?()
+            }
         }
     }
 
@@ -235,7 +240,7 @@ private enum SystemAudioTapError: LocalizedError {
 /// Owns every Core Audio object created for one system-audio generation.
 /// Object IDs are app-owned and never discovered or swept globally.
 private final class SystemAudioTapSession: @unchecked Sendable {
-    typealias BecameUnavailable = @Sendable (SystemAudioTapSession) -> Void
+    typealias BecameUnavailable = @Sendable (SystemAudioTapSession, SystemAudioTapStopReason) -> Void
 
     let format: AudioStreamBasicDescription
     let tapTarget: SystemAudioTapTarget
@@ -325,7 +330,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
             ownerObjectIDs = MeetingDetector.ownerAudioProcessObjects(
                 forOwnerBundleID: ownerBundleID,
                 runningApplications: runningApplications
-            ).objectIDs
+            )
         } else {
             ownerObjectIDs = []
         }
@@ -367,7 +372,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
                 try check(initialStatus, "Create system-audio tap")
             }
         }
-        Log.audio.info("system_audio_tap_created mode=\(actualTarget.descriptionTag, privacy: .public)")
+        Log.audio.info("system_audio_tap_created mode=\(actualTarget.descriptionTag, privacy: .private)")
 
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
@@ -461,7 +466,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         )
         delivery.start { [weak self] in
             guard let self else { return }
-            becameUnavailable(self)
+            becameUnavailable(self, .unavailable)
         }
     }
 
@@ -576,14 +581,17 @@ private final class SystemAudioTapSession: @unchecked Sendable {
             MeetingDetector.ownerAudioProcessObjects(
                 forOwnerBundleID: ownerBundleID,
                 runningApplications: runningApplications
-            ).objectIDs
+            )
         )
-        guard current != expectedObjectIDs else { return }
+        guard SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+            tappedObjectIDs: expectedObjectIDs,
+            currentObjectIDs: current
+        ) else { return }
         Log.audio.info(
-            "system_audio_owner_process_list_changed bundle=\(ownerBundleID, privacy: .public) before=\(expectedObjectIDs.count) after=\(current.count)"
+            "system_audio_owner_process_list_changed bundle=\(ownerBundleID, privacy: .private) before=\(expectedObjectIDs.count) after=\(current.count)"
         )
         stopped = true
-        becameUnavailable(self)
+        becameUnavailable(self, .ownerProcessesChanged)
     }
 
     fileprivate func deviceAlivePropertyChanged() {
@@ -603,7 +611,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
             &alive
         )
         if status != noErr || alive == 0 {
-            becameUnavailable(self)
+            becameUnavailable(self, .unavailable)
         }
     }
 
