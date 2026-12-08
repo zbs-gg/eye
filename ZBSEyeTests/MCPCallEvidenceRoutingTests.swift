@@ -292,6 +292,67 @@ final class MCPCallEvidenceRoutingTests: XCTestCase {
         XCTAssertEqual(turns.turns.last?.speakerKind, .remote)
         XCTAssertEqual(Set(turns.speakers).subtracting(["Me"]), ["Speaker 1", "Speaker 2"])
     }
+
+    func testTranscriptTurnsCacheServesPagesAndInvalidatesOnSpeakerRename() async throws {
+        let fixture = try CallAgentFixture()
+        let call = try await fixture.repository.createCall(startedAtMs: 10_000, idempotencyKey: UUID().uuidString)
+        let callID = try XCTUnwrap(call.id)
+        for source in [CallAudioSource.me, .system] {
+            let span = try await fixture.repository.recordSourceSpan(CallSourceSpanDraft(
+                callId: callID, source: source, epoch: 0, sampleRate: 16_000, startedAtMs: 10_000,
+                startSample: 0, startHostTimeNs: 0, availability: .available
+            ))
+            _ = try await fixture.repository.recordAudioChunk(CallAudioChunkDraft(
+                callId: callID, sourceSpanId: try XCTUnwrap(span.id), source: source, epoch: 0, sequence: 0,
+                mediaGeneration: 0, startSample: 0, endSample: 640_000,
+                startMs: 10_000, endMs: 50_000,
+                relativePath: "calls/\(callID)/\(source.rawValue)/chunk.pcm",
+                bytes: 1_280_000, sha256: nil, finalized: true
+            ))
+        }
+        _ = try await fixture.repository.endCall(callID: callID, idempotencyKey: UUID().uuidString, endedAtMs: 50_000)
+        let jobCandidate = try await fixture.repository.claimNextTranscriptJob(nowMs: 50_100)
+        let job = try XCTUnwrap(jobCandidate)
+        _ = try await fixture.repository.commitTranscriptJob(
+            jobID: try XCTUnwrap(job.id),
+            segments: [
+                CallTranscriptSegmentDraft(source: .me, startMs: 10_000, endMs: 12_000, text: "First question from owner."),
+                CallTranscriptSegmentDraft(source: .system, startMs: 15_000, endMs: 18_000, text: "First reply from guest."),
+                CallTranscriptSegmentDraft(source: .me, startMs: 22_000, endMs: 24_000, text: "Second question from owner."),
+                CallTranscriptSegmentDraft(source: .system, startMs: 28_000, endMs: 31_000, text: "Second reply from guest."),
+            ],
+            language: "en", engine: "fixture", modelRevision: "fixture", degraded: false, nowMs: 50_200
+        )
+        let speakerRev = try await fixture.repository.createSpeakerRevision(
+            callID: callID, mediaGeneration: 0, engine: "fixture", modelRevision: "fixture",
+            clusters: [
+                CallSpeakerClusterDraft(clusterKey: "me:0", displayName: nil, namingProvenance: .anonymous,
+                    intervals: [
+                        CallSpeakerIntervalDraft(source: .me, startMs: 10_000, endMs: 12_000),
+                        CallSpeakerIntervalDraft(source: .me, startMs: 22_000, endMs: 24_000),
+                    ]),
+                CallSpeakerClusterDraft(clusterKey: "system:0", displayName: nil, namingProvenance: .anonymous,
+                    intervals: [
+                        CallSpeakerIntervalDraft(source: .system, startMs: 15_000, endMs: 18_000),
+                        CallSpeakerIntervalDraft(source: .system, startMs: 28_000, endMs: 31_000),
+                    ]),
+            ],
+            nowMs: 50_300
+        )
+        try await fixture.repository.setPreferredSpeakerRevision(callID: callID, revisionID: try XCTUnwrap(speakerRev.id))
+
+        let coordinator = MCPCallEvidenceCoordinator(service: fixture.service)
+        let typedID = CallEvidenceIdentifier.call(callID)
+        let p0 = try await coordinator.transcriptTurns(callID: typedID, selector: "preferred", bookmarkID: nil, limit: 2, offset: 0)
+        let p1 = try await coordinator.transcriptTurns(callID: typedID, selector: "preferred", bookmarkID: nil, limit: 2, offset: 2)
+        XCTAssertEqual(p0.turns.map(\.speaker), ["Me", "Speaker 1"])
+        XCTAssertEqual(p1.turns.map(\.speaker), ["Me", "Speaker 1"])
+
+        try await fixture.repository.assignSpeakerNameInCall(callID: callID, clusterKey: "system:0", displayName: "Masha", nowMs: 50_400)
+        let afterRename = try await coordinator.transcriptTurns(callID: typedID, selector: "preferred", bookmarkID: nil, limit: 4, offset: 0)
+        XCTAssertEqual(afterRename.turns.map(\.speaker), ["Me", "Masha", "Me", "Masha"])
+        XCTAssertEqual(afterRename.speakers, ["Me", "Masha"])
+    }
 }
 
 private func XCTAssertThrowsErrorAsync(

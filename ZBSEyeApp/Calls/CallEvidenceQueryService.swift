@@ -379,7 +379,23 @@ actor CallEvidenceQueryService {
     static let maximumSpeakerIntervals = 5_000
     static let maximumVideoItems = 2_000
 
+    private struct TurnsSnapshotCacheKey: Equatable, Sendable {
+        let callID: Int64
+        let mediaGeneration: Int
+        let revisionID: Int64
+        let speakerRevisionID: Int64?
+        let selectionJSON: String?
+        let selfName: String?
+        let callEndTs: Int64?
+    }
+
+    private struct CachedTurnsSnapshot: Sendable {
+        let key: TurnsSnapshotCacheKey
+        let snapshot: CallConversationSnapshot
+    }
+
     private let database: ZBSEyeDatabase
+    private var cachedTurnsSnapshot: CachedTurnsSnapshot?
 
     init(database: ZBSEyeDatabase) {
         self.database = database
@@ -880,7 +896,16 @@ actor CallEvidenceQueryService {
     ) async throws -> CallEvidenceTurnsPage {
         let page = try CallEvidencePageRequest(limit: limit, offset: offset)
         guard callID > 0 else { throw CallEvidenceRequestError.invalidIdentifier }
-        return try await database.pool.read { db in
+
+        let meta = try await database.pool.read { db -> (
+            call: CallRow,
+            title: String?,
+            revision: CallTranscriptRevisionRow?,
+            selectedBookmark: CallBookmarkRow?,
+            speakerRevision: CallSpeakerRevisionRow?,
+            selectionJSON: String?,
+            selfName: String?
+        ) in
             guard let call = try CallRow.fetchOne(db, key: callID) else {
                 throw CallEvidenceRequestError.notFound
             }
@@ -925,127 +950,168 @@ actor CallEvidenceQueryService {
                 }
             }
             let revision = try revisionID.flatMap { try CallTranscriptRevisionRow.fetchOne(db, key: $0) }
-            guard let revision else {
-                return CallEvidenceTurnsPage(
-                    callId: CallEvidenceIdentifier.call(callID),
-                    title: context?.title,
-                    selector: selector,
-                    bookmarkId: bookmarkID.map(CallEvidenceIdentifier.bookmark),
-                    revision: nil,
-                    speakers: [],
-                    hiddenDuplicates: 0,
-                    limit: page.limit,
-                    offset: page.offset,
-                    hasMore: false,
-                    nextOffset: nil,
-                    turns: []
-                )
-            }
-
-            var arguments: StatementArguments = [revision.id ?? 0]
-            var rangeClause = ""
-            if let bookmark = selectedBookmark, revision.kind == .final {
-                rangeClause = "AND endMs > ? AND startMs < ?"
-                arguments += [bookmark.logicalStartMs, bookmark.logicalEndMs]
-            }
-            let rows = try CallTranscriptSegmentRow.fetchAll(
-                db,
-                sql: """
-                    SELECT * FROM call_transcript_segments
-                    WHERE revisionId = ? \(rangeClause)
-                    ORDER BY ordinal, id
-                    """,
-                arguments: arguments
-            )
-            let speakers: [CallEvidenceSpeaker]
+            let speakerRevision: CallSpeakerRevisionRow?
             if let speakerRevID = call.preferredSpeakerRevisionId,
-               let speakerRev = try CallSpeakerRevisionRow.fetchOne(db, key: speakerRevID),
-               speakerRev.state == .ready,
-               speakerRev.mediaGeneration == call.mediaGeneration {
-                let clusters = try CallSpeakerClusterRow.fetchAll(
-                    db,
-                    sql: "SELECT * FROM call_speaker_clusters WHERE revisionId = ? ORDER BY ordinal, id",
-                    arguments: [speakerRevID]
-                )
-                let intervals = try CallSpeakerIntervalRow.fetchAll(
-                    db,
-                    sql: """
-                        SELECT * FROM call_speaker_intervals
-                        WHERE revisionId = ?
-                        ORDER BY startMs, id
-                        """,
-                    arguments: [speakerRevID]
-                )
-                speakers = Self.speakerProjection(
-                    revision: speakerRev,
-                    clusters: clusters,
-                    intervals: intervals,
-                    truncateIntervals: false
-                )?.speakers ?? []
+               let row = try CallSpeakerRevisionRow.fetchOne(db, key: speakerRevID),
+               row.state == .ready,
+               row.mediaGeneration == call.mediaGeneration {
+                speakerRevision = row
             } else {
-                speakers = []
+                speakerRevision = nil
             }
             let selfName = try Self.selfSpeakerName(db)
-            let selection: CallConversationSelection
+            let selectionJSON: String?
             if selector == .preferred,
-               (try? db.tableExists("call_conversation_settings")) == true,
-               let json = try String.fetchOne(db, sql: """
-                SELECT s.selectionJSON FROM call_conversation_settings s
-                JOIN calls c ON c.id = s.callId AND c.mediaGeneration = s.mediaGeneration
-                WHERE s.callId = ?
-                """, arguments: [callID]),
+               (try? db.tableExists("call_conversation_settings")) == true {
+                selectionJSON = try String.fetchOne(db, sql: """
+                    SELECT s.selectionJSON FROM call_conversation_settings s
+                    JOIN calls c ON c.id = s.callId AND c.mediaGeneration = s.mediaGeneration
+                    WHERE s.callId = ?
+                    """, arguments: [callID])
+            } else {
+                selectionJSON = nil
+            }
+            return (call, context?.title, revision, selectedBookmark, speakerRevision, selectionJSON, selfName)
+        }
+
+        guard let revision = meta.revision, let revisionID = revision.id else {
+            return CallEvidenceTurnsPage(
+                callId: CallEvidenceIdentifier.call(callID),
+                title: meta.title,
+                selector: selector,
+                bookmarkId: bookmarkID.map(CallEvidenceIdentifier.bookmark),
+                revision: nil,
+                speakers: [],
+                hiddenDuplicates: 0,
+                limit: page.limit,
+                offset: page.offset,
+                hasMore: false,
+                nextOffset: nil,
+                turns: []
+            )
+        }
+
+        let cacheKey: TurnsSnapshotCacheKey? = selector == .preferred
+            ? TurnsSnapshotCacheKey(
+                callID: callID,
+                mediaGeneration: meta.call.mediaGeneration,
+                revisionID: revisionID,
+                speakerRevisionID: meta.speakerRevision?.id,
+                selectionJSON: meta.selectionJSON,
+                selfName: meta.selfName,
+                callEndTs: meta.call.endTs
+            )
+            : nil
+
+        let snapshot: CallConversationSnapshot
+        if let cacheKey, let cached = cachedTurnsSnapshot, cached.key == cacheKey {
+            snapshot = cached.snapshot
+        } else {
+            let loaded = try await database.pool.read { db -> (
+                rows: [CallTranscriptSegmentRow],
+                speakers: [CallEvidenceSpeaker]
+            ) in
+                var arguments: StatementArguments = [revisionID]
+                var rangeClause = ""
+                if let bookmark = meta.selectedBookmark, revision.kind == .final {
+                    rangeClause = "AND endMs > ? AND startMs < ?"
+                    arguments += [bookmark.logicalStartMs, bookmark.logicalEndMs]
+                }
+                let rows = try CallTranscriptSegmentRow.fetchAll(
+                    db,
+                    sql: """
+                        SELECT * FROM call_transcript_segments
+                        WHERE revisionId = ? \(rangeClause)
+                        ORDER BY ordinal, id
+                        """,
+                    arguments: arguments
+                )
+                let speakers: [CallEvidenceSpeaker]
+                if let speakerRev = meta.speakerRevision, let speakerRevID = speakerRev.id {
+                    let clusters = try CallSpeakerClusterRow.fetchAll(
+                        db,
+                        sql: "SELECT * FROM call_speaker_clusters WHERE revisionId = ? ORDER BY ordinal, id",
+                        arguments: [speakerRevID]
+                    )
+                    let intervals = try CallSpeakerIntervalRow.fetchAll(
+                        db,
+                        sql: """
+                            SELECT * FROM call_speaker_intervals
+                            WHERE revisionId = ?
+                            ORDER BY startMs, id
+                            """,
+                        arguments: [speakerRevID]
+                    )
+                    speakers = Self.speakerProjection(
+                        revision: speakerRev,
+                        clusters: clusters,
+                        intervals: intervals,
+                        truncateIntervals: false
+                    )?.speakers ?? []
+                } else {
+                    speakers = []
+                }
+                return (rows, speakers)
+            }
+            let selection: CallConversationSelection
+            if let json = meta.selectionJSON,
                let data = json.data(using: .utf8),
                let decoded = try? JSONDecoder().decode(CallConversationSelection.self, from: data) {
                 selection = decoded
             } else {
                 selection = CallConversationSelection()
             }
-            let maxSegmentEnd = rows.map(\.endMs).max() ?? revision.logicalEndMs
-            let duration = max(1, Double(max(call.endTs ?? maxSegmentEnd, maxSegmentEnd) - call.startTs) / 1_000)
-            let snapshot = CallConversationSnapshot.make(
-                segments: rows,
-                speakers: speakers,
-                callStartMs: call.startTs,
+            let maxSegmentEnd = loaded.rows.map(\.endMs).max() ?? revision.logicalEndMs
+            let duration = max(1, Double(max(meta.call.endTs ?? maxSegmentEnd, maxSegmentEnd) - meta.call.startTs) / 1_000)
+            let built = CallConversationSnapshot.make(
+                segments: loaded.rows,
+                speakers: loaded.speakers,
+                callStartMs: meta.call.startTs,
                 duration: duration,
                 selection: selection,
-                selfDisplayName: selfName
+                selfDisplayName: meta.selfName
             )
-            let allTurns = snapshot.turns
-            let sliceStart = min(page.offset, allTurns.count)
-            let sliceEnd = min(sliceStart + page.limit, allTurns.count)
-            let hasMore = sliceEnd < allTurns.count
-            let projectedTurns = allTurns[sliceStart..<sliceEnd].enumerated().map { idx, turn in
-                CallEvidenceTranscriptTurn(
-                    ordinal: sliceStart + idx,
-                    speaker: turn.speakerLabel,
-                    speakerId: turn.speakerId,
-                    speakerKind: turn.speakerKind,
-                    source: turn.segments.first?.source ?? .system,
-                    startClock: CallConversationSnapshot.shortClock(turn.startSeconds),
-                    startMs: call.startTs + Int64((turn.startSeconds * 1_000).rounded()),
-                    endMs: call.startTs + Int64((turn.endSeconds * 1_000).rounded()),
-                    text: turn.text
-                )
+            if let cacheKey {
+                cachedTurnsSnapshot = CachedTurnsSnapshot(key: cacheKey, snapshot: built)
             }
-            var speakerNames: [String] = []
-            for turn in allTurns where !speakerNames.contains(turn.speakerLabel) {
-                speakerNames.append(turn.speakerLabel)
-            }
-            return CallEvidenceTurnsPage(
-                callId: CallEvidenceIdentifier.call(callID),
-                title: context?.title,
-                selector: selector,
-                bookmarkId: bookmarkID.map(CallEvidenceIdentifier.bookmark),
-                revision: Self.revisionProjection(revision),
-                speakers: speakerNames,
-                hiddenDuplicates: snapshot.hiddenDuplicates,
-                limit: page.limit,
-                offset: page.offset,
-                hasMore: hasMore,
-                nextOffset: hasMore ? sliceEnd : nil,
-                turns: projectedTurns
+            snapshot = built
+        }
+
+        let allTurns = snapshot.turns
+        let sliceStart = min(page.offset, allTurns.count)
+        let sliceEnd = min(sliceStart + page.limit, allTurns.count)
+        let hasMore = sliceEnd < allTurns.count
+        let projectedTurns = allTurns[sliceStart..<sliceEnd].enumerated().map { idx, turn in
+            CallEvidenceTranscriptTurn(
+                ordinal: sliceStart + idx,
+                speaker: turn.speakerLabel,
+                speakerId: turn.speakerId,
+                speakerKind: turn.speakerKind,
+                source: turn.segments.first?.source ?? .system,
+                startClock: CallConversationSnapshot.shortClock(turn.startSeconds),
+                startMs: meta.call.startTs + Int64((turn.startSeconds * 1_000).rounded()),
+                endMs: meta.call.startTs + Int64((turn.endSeconds * 1_000).rounded()),
+                text: turn.text
             )
         }
+        var speakerNames: [String] = []
+        for turn in allTurns where !speakerNames.contains(turn.speakerLabel) {
+            speakerNames.append(turn.speakerLabel)
+        }
+        return CallEvidenceTurnsPage(
+            callId: CallEvidenceIdentifier.call(callID),
+            title: meta.title,
+            selector: selector,
+            bookmarkId: bookmarkID.map(CallEvidenceIdentifier.bookmark),
+            revision: Self.revisionProjection(revision),
+            speakers: speakerNames,
+            hiddenDuplicates: snapshot.hiddenDuplicates,
+            limit: page.limit,
+            offset: page.offset,
+            hasMore: hasMore,
+            nextOffset: hasMore ? sliceEnd : nil,
+            turns: projectedTurns
+        )
     }
 
     func audioEvidence(reference: String) async throws -> CallAudioEvidenceFile? {

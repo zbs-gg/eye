@@ -403,4 +403,94 @@ final class CallConversationTests: XCTestCase {
         XCTAssertThrowsError(try reader.writeWAV(to: wav, range: 0...1, source: .system))
         XCTAssertFalse(FileManager.default.fileExists(atPath: wav.path))
     }
+
+    func testSpeakerIntervalIndexMatchesBruteForceReference() {
+        var state: UInt64 = 0x5EED_CAFE_BABE_1234
+        func nextUInt64() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return state
+        }
+        func nextRange(_ maxStart: Int64, _ maxLen: Int64) -> (Int64, Int64) {
+            let start = Int64(nextUInt64() % UInt64(maxStart))
+            let len = Int64(nextUInt64() % UInt64(maxLen))
+            return (start, start + len)
+        }
+        func bruteForce(_ segment: CallTranscriptSegmentRow, among speakers: [CallEvidenceSpeaker]) -> String? {
+            let ranked = speakers.map { speaker in
+                (speaker, speaker.intervals.reduce(Int64(0)) { total, interval in
+                    guard interval.source == segment.source else { return total }
+                    return total + max(0, min(segment.endMs, interval.endMs) - max(segment.startMs, interval.startMs))
+                })
+            }.filter { $0.1 > 0 }.sorted { $0.1 > $1.1 }
+            guard let best = ranked.first, ranked.count == 1 || best.1 > ranked[1].1 else { return nil }
+            return best.0.clusterKey
+        }
+
+        var perSpeakerIntervals: [[CallEvidenceSpeakerInterval]] = Array(repeating: [], count: 5)
+        for idx in 0..<200 {
+            let source: CallAudioSource = (idx % 3 == 0) ? .me : .system
+            let (s, e) = nextRange(120_000, 12_000)
+            perSpeakerIntervals[Int(nextUInt64() % 5)].append(.init(source: source, startMs: s, endMs: e))
+        }
+        let speakers = perSpeakerIntervals.enumerated().map { idx, ivs in
+            CallEvidenceSpeaker(clusterKey: "spk:\(idx)", label: "S\(idx)", namingProvenance: .anonymous, intervals: ivs)
+        }
+        let index = CallSpeakerIntervalIndex(speakers)
+
+        for i in 0..<300 {
+            let source: CallAudioSource = (i % 4 == 0) ? .me : .system
+            let (s, e) = nextRange(125_000, 8_000)
+            let seg = segment(Int64(i + 1), source, s, e, "word \(i)")
+            let expected = bruteForce(seg, among: speakers)
+            let actual = index.best(for: seg).map { speakers[$0].clusterKey }
+            XCTAssertEqual(actual, expected, "mismatch on segment \(i) [\(s), \(e)) \(source)")
+        }
+
+        // Exact boundary + equal-overlap tie check
+        let tieSpeakers = [
+            cluster("a", [interval(.system, 100, 500)]),
+            cluster("b", [interval(.system, 100, 500)]),
+        ]
+        XCTAssertNil(CallSpeakerIntervalIndex(tieSpeakers).best(for: segment(999, .system, 100, 500, "tie")))
+        XCTAssertNil(CallSpeakerIntervalIndex(tieSpeakers).best(for: segment(1000, .system, 500, 900, "boundary")))
+    }
+
+    func testEightHourCallConversationProjectionCompletesUnderBudget() {
+        let totalSegments = 11_000
+        let totalIntervals = 11_000
+        var rows: [CallTranscriptSegmentRow] = []
+        rows.reserveCapacity(totalSegments)
+        var speakerBuckets: [[CallEvidenceSpeakerInterval]] = Array(repeating: [], count: 6)
+        for i in 0..<totalSegments {
+            let start = Int64(i) * 2_600
+            let end = start + 2_200
+            let source: CallAudioSource = (i % 5 == 0) ? .me : .system
+            rows.append(segment(Int64(i + 1), source, start, end, "Segment number \(i) discussing project schedule"))
+        }
+        for i in 0..<totalIntervals {
+            let start = Int64(i) * 2_600
+            let end = start + 2_400
+            let bucket = (i % 5 == 0) ? (i % 2) : (2 + (i % 4))
+            let source: CallAudioSource = bucket < 2 ? .me : .system
+            speakerBuckets[bucket].append(interval(source, start, end))
+        }
+        let speakers = speakerBuckets.enumerated().map { idx, ivs in
+            let prefix = idx < 2 ? "me" : "system"
+            return cluster("\(prefix):S\(idx)", ivs)
+        }
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let snapshot = CallConversationSnapshot.make(
+            segments: rows,
+            speakers: speakers,
+            callStartMs: 0,
+            duration: Double(totalSegments) * 2.6,
+            selection: .init(),
+            selfDisplayName: "Nik"
+        )
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+        print(String(format: "8h synthetic projection (11k segs, 11k intervals): %.1f ms, turns=%d", elapsed * 1000, snapshot.turns.count))
+        XCTAssertFalse(snapshot.turns.isEmpty)
+        XCTAssertLessThan(elapsed, 0.5, "8-hour projection must stay well under 500 ms (took \(elapsed)s)")
+    }
 }

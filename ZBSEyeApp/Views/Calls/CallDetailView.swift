@@ -47,6 +47,8 @@ struct CallDetailView: View {
 
     @State private var conversation = CallConversationSnapshot.empty
     @State private var conversationSelection = CallConversationSelection()
+    @State private var conversationBuildGeneration = 0
+    @State private var conversationBuildTask: Task<Void, Never>?
     @State private var loadedSelectionGeneration: Int?
     @State private var savingSelection = false
 
@@ -155,6 +157,7 @@ struct CallDetailView: View {
         }
         .onDisappear {
             playback.stop()
+            conversationBuildTask?.cancel()
             exportTask?.cancel()
             exportPanel?.cancel(nil)
             videoPlayer?.pause()
@@ -1409,14 +1412,29 @@ struct CallDetailView: View {
 
     private func rebuildConversation() {
         guard let evidence else { return }
-        conversation = .make(
-            segments: segments,
-            speakers: speakerRevision?.speakers ?? [],
-            callStartMs: evidence.call.startTs,
-            duration: recordingDuration,
-            selection: conversationSelection,
-            selfDisplayName: selfDisplayName
-        )
+        let segmentsSnapshot = segments
+        let speakersSnapshot = speakerRevision?.speakers ?? []
+        let callStartMs = evidence.call.startTs
+        let durationSnapshot = recordingDuration
+        let selectionSnapshot = conversationSelection
+        let selfNameSnapshot = selfDisplayName
+        conversationBuildGeneration &+= 1
+        let generation = conversationBuildGeneration
+        conversationBuildTask?.cancel()
+        conversationBuildTask = Task {
+            let built = await Task.detached(priority: .userInitiated) {
+                CallConversationSnapshot.make(
+                    segments: segmentsSnapshot,
+                    speakers: speakersSnapshot,
+                    callStartMs: callStartMs,
+                    duration: durationSnapshot,
+                    selection: selectionSnapshot,
+                    selfDisplayName: selfNameSnapshot
+                )
+            }.value
+            guard !Task.isCancelled, conversationBuildGeneration == generation else { return }
+            conversation = built
+        }
     }
 
     private func toggleConversation() {
