@@ -206,7 +206,7 @@ final class CallRecordingStore {
         startTask = task
     }
 
-    func startAutomatic(idempotencyKey: String) async -> AutomaticCallStartResult {
+    func startAutomatic(idempotencyKey: String, ownerBundleID: String? = nil) async -> AutomaticCallStartResult {
         guard let coordinator, !isActive, !starting, !ending else {
             return .failed
         }
@@ -260,7 +260,8 @@ final class CallRecordingStore {
                     request: requested,
                     recordingMode: mode,
                     idempotencyKey: idempotencyKey,
-                    startAdmissionLease: startAdmissionLease
+                    startAdmissionLease: startAdmissionLease,
+                    ownerBundleID: ownerBundleID
                 )
                 if self.automaticStartAdmissionGeneration != admissionGeneration
                     || !self.automaticStartAdmissionAllowed() {

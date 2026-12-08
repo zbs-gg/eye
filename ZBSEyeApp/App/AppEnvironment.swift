@@ -1480,7 +1480,8 @@ final class AppEnvironment {
                             startedAtMs: request.startedAtMs,
                             mediaGeneration: request.mediaGeneration,
                             startAdmissionLease: request.startAdmissionLease,
-                            barrierTimeout: request.barrierTimeout
+                            barrierTimeout: request.barrierTimeout,
+                            ownerBundleID: request.ownerBundleID
                         )
                         let remote: CallAudioSessionControl?
                         do {
@@ -2602,7 +2603,8 @@ final class AppEnvironment {
             // start, `onEndCompleted` now owns suppression and releases it only after audio teardown.
             automaticCallFingerprint = fingerprint
             let startResult = await calls.startAutomatic(
-                idempotencyKey: "automatic:\(fingerprint)"
+                idempotencyKey: "automatic:\(fingerprint)",
+                ownerBundleID: detectedBundleID
             )
             switch startResult {
             case .interruptedByEnd:

@@ -268,6 +268,25 @@ struct CallAudioSessionStartRequest: Sendable {
     let mediaGeneration: Int
     let startAdmissionLease: CallAudioStartAdmissionLease
     let barrierTimeout: Duration
+    let ownerBundleID: String?
+
+    init(
+        callID: Int64,
+        requested: CallSourceSelection,
+        startedAtMs: Int64,
+        mediaGeneration: Int,
+        startAdmissionLease: CallAudioStartAdmissionLease,
+        barrierTimeout: Duration,
+        ownerBundleID: String? = nil
+    ) {
+        self.callID = callID
+        self.requested = requested
+        self.startedAtMs = startedAtMs
+        self.mediaGeneration = mediaGeneration
+        self.startAdmissionLease = startAdmissionLease
+        self.barrierTimeout = barrierTimeout
+        self.ownerBundleID = ownerBundleID
+    }
 }
 
 struct CallAudioSessionControl: Sendable {
@@ -446,14 +465,16 @@ actor CallCoordinator {
         request: CallSourceSelection,
         recordingMode: CallRecordingMode = .audio,
         idempotencyKey: String = UUID().uuidString,
-        startAdmissionLease: CallAudioStartAdmissionLease = .unscoped
+        startAdmissionLease: CallAudioStartAdmissionLease = .unscoped,
+        ownerBundleID: String? = nil
     ) async throws -> CallCoordinatorSnapshot {
         try await enqueue { [self] in
             try await performStart(
                 request: request,
                 recordingMode: recordingMode,
                 idempotencyKey: idempotencyKey,
-                startAdmissionLease: startAdmissionLease
+                startAdmissionLease: startAdmissionLease,
+                ownerBundleID: ownerBundleID
             )
         }
     }
@@ -551,7 +572,8 @@ actor CallCoordinator {
         request: CallSourceSelection,
         recordingMode: CallRecordingMode,
         idempotencyKey: String,
-        startAdmissionLease: CallAudioStartAdmissionLease
+        startAdmissionLease: CallAudioStartAdmissionLease,
+        ownerBundleID: String? = nil
     ) async throws -> CallCoordinatorSnapshot {
         if active != nil { return current }
         guard current.phase != .starting, current.phase != .finalizing else { return current }
@@ -598,7 +620,8 @@ actor CallCoordinator {
                     startedAtMs: startedAtMs,
                     mediaGeneration: row.mediaGeneration,
                     startAdmissionLease: startAdmissionLease,
-                    barrierTimeout: barrierTimeout
+                    barrierTimeout: barrierTimeout,
+                    ownerBundleID: ownerBundleID
                 )
             )
         } catch {

@@ -31,6 +31,7 @@ private struct CallAudioHelperRequest: Codable, Sendable {
     var targetSystem: Int64?
     var barrierMilliseconds: Int?
     var inputDeviceUID: String?
+    var ownerBundleID: String?
 }
 
 struct CallAudioHelperSessionDTO: Codable, Sendable {
@@ -83,6 +84,7 @@ fileprivate struct CallAudioHelperPersistentSession: Codable, Sendable {
     let startedAtMs: Int64
     let mediaGeneration: Int
     var inputDeviceUID: String?
+    var ownerBundleID: String?
     var stopping: Bool?
 }
 
@@ -223,7 +225,8 @@ final class CallAudioHelperClient: @unchecked Sendable {
                     requestedSystem: request.requested.system,
                     startedAtMs: request.startedAtMs,
                     mediaGeneration: request.mediaGeneration,
-                    barrierMilliseconds: Self.milliseconds(request.barrierTimeout)
+                    barrierMilliseconds: Self.milliseconds(request.barrierTimeout),
+                    ownerBundleID: request.ownerBundleID
                 )
             )
         } catch {
@@ -531,6 +534,7 @@ private final class CallAudioHelperRuntime {
         var microphoneTask: Task<Void, Never>?
         var systemTask: Task<Void, Never>?
         var watchdogTask: Task<Void, Never>?
+        var ownerBundleID: String?
     }
 
     private var active: ActiveSession?
@@ -587,7 +591,8 @@ private final class CallAudioHelperRuntime {
                     requestedSystem: saved.requestedSystem,
                     startedAtMs: saved.startedAtMs,
                     mediaGeneration: saved.mediaGeneration,
-                    inputDeviceUID: saved.inputDeviceUID
+                    inputDeviceUID: saved.inputDeviceUID,
+                    ownerBundleID: saved.ownerBundleID
                 ),
                 resumePoint: resumePoint,
                 persistState: false
@@ -678,7 +683,8 @@ private final class CallAudioHelperRuntime {
                     requestedSystem: requested.system,
                     startedAtMs: startedAtMs,
                     mediaGeneration: mediaGeneration,
-                    inputDeviceUID: inputUID
+                    inputDeviceUID: inputUID,
+                    ownerBundleID: request.ownerBundleID
                 )
             )
         }
@@ -701,13 +707,16 @@ private final class CallAudioHelperRuntime {
                 allowBluetoothDefault: true
             )
             : nil
-        let system = requested.system ? SystemAudioCaptureEngine(config: config) : nil
+        let system = requested.system
+            ? SystemAudioCaptureEngine(config: config, ownerBundleID: request.ownerBundleID)
+            : nil
         // Publish ownership BEFORE the first asynchronous OS start. A Stop
         // arriving during that start must reach its pending lifecycle token.
         active = ActiveSession(callID: callID, requested: requested, actual: .none,
             startedAtMs: startedAtMs, mediaGeneration: mediaGeneration,
             baselines: baselines, spool: spool, microphone: microphone, system: system,
-            microphoneTask: nil, systemTask: nil, watchdogTask: nil)
+            microphoneTask: nil, systemTask: nil, watchdogTask: nil,
+            ownerBundleID: request.ownerBundleID)
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         var actual = CallSourceSelection.none
@@ -738,10 +747,13 @@ private final class CallAudioHelperRuntime {
                 }
                 actual = CallSourceSelection(me: active?.actual.me == true, system: true)
                 active?.actual = actual
-                active?.systemTask = Task {
-                    for await frame in stream {
-                        _ = await spool.consume(frame)
-                    }
+                if let system {
+                    active?.systemTask = startSystemConsumptionTask(
+                        stream: stream,
+                        engine: system,
+                        spool: spool,
+                        callID: callID
+                    )
                 }
             } catch { Log.audio.error("call_system_audio_start_failed: \(error.localizedDescription, privacy: .public)") }
         }
@@ -846,7 +858,9 @@ private final class CallAudioHelperRuntime {
                 callID: active.callID, requestedMe: active.requested.me,
                 requestedSystem: active.requested.system, startedAtMs: active.startedAtMs,
                 mediaGeneration: active.mediaGeneration,
-                inputDeviceUID: active.microphone?.inputDeviceUID, stopping: true))
+                inputDeviceUID: active.microphone?.inputDeviceUID,
+                ownerBundleID: active.ownerBundleID,
+                stopping: true))
         } catch { stopIntentError = error }
         // Storage loss must never prevent releasing the microphone.
         let microphoneOutcome = active.microphone?.stop() ?? .notNeeded
@@ -878,7 +892,102 @@ private final class CallAudioHelperRuntime {
         try await session.spool.record(gaps: gaps)
     }
 
-    private func restartSource(_ source: CallAudioSource, callID: Int64) async {
+    private func startSystemConsumptionTask(
+        stream: AsyncStream<AudioFrame>,
+        engine: SystemAudioCaptureEngine,
+        spool: CallAudioSpoolSession,
+        callID: Int64
+    ) -> Task<Void, Never> {
+        let activeOwnerBundleID: String? =
+            if case .ownerProcesses(let bundleID, _) = engine.activeTapTarget {
+                bundleID
+            } else {
+                nil
+            }
+        return Task { [weak self] in
+            var watchdog = SystemAudioOwnerTapPolicy.SilenceWatchdog()
+            var lastOutputCheckAt = ContinuousClock.now - .seconds(1)
+            var cachedOutputActive = false
+            for await frame in stream {
+                _ = await spool.consume(frame)
+                guard let activeOwnerBundleID, !Task.isCancelled else { continue }
+                let peak = Self.framePeak(frame)
+                let ownerOutputActive: Bool
+                if peak >= SystemAudioOwnerTapPolicy.audiblePeakThreshold {
+                    ownerOutputActive = cachedOutputActive
+                } else {
+                    let now = ContinuousClock.now
+                    if now - lastOutputCheckAt >= .milliseconds(500) {
+                        lastOutputCheckAt = now
+                        let apps = await MainActor.run {
+                            MeetingDetector.runningApplicationsSnapshot()
+                        }
+                        cachedOutputActive = MeetingDetector.ownerAudioProcessObjects(
+                            forOwnerBundleID: activeOwnerBundleID,
+                            runningApplications: apps
+                        ).outputActive
+                    }
+                    ownerOutputActive = cachedOutputActive
+                }
+                let nowMs = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+                if watchdog.record(
+                    peak: peak,
+                    ownerOutputActive: ownerOutputActive,
+                    nowMs: nowMs
+                ) {
+                    await self?.fallbackSystemTapToGlobal(
+                        callID: callID,
+                        bundleID: activeOwnerBundleID,
+                        failedEngine: engine
+                    )
+                    return
+                }
+            }
+        }
+    }
+
+    nonisolated private static func framePeak(_ frame: AudioFrame) -> Float {
+        if frame.rms >= SystemAudioOwnerTapPolicy.audiblePeakThreshold {
+            return frame.rms
+        }
+        var maxAbs = frame.rms
+        for sample in frame.samples {
+            let amplitude = abs(sample)
+            if amplitude > maxAbs {
+                maxAbs = amplitude
+            }
+        }
+        return maxAbs
+    }
+
+    private func fallbackSystemTapToGlobal(
+        callID: Int64,
+        bundleID: String,
+        failedEngine: SystemAudioCaptureEngine
+    ) async {
+        guard var session = active,
+              session.callID == callID,
+              !stopping,
+              !restartingSystem,
+              session.system === failedEngine else { return }
+        Log.audio.warning(
+            "owner-scoped system tap silent for >=10s while \(bundleID, privacy: .public) output is active; falling back to global tap"
+        )
+        failedEngine.onStreamStopped = nil
+        failedEngine.forceGlobalFallback()
+        session.ownerBundleID = nil
+        // Do not cancel the current task before restartSource runs; it returns immediately after this call.
+        session.systemTask = nil
+        active = session
+        _ = await failedEngine.stopAndDrain(timeout: .seconds(5))
+        await restartSource(.system, callID: callID, gapReason: .sourceRestart)
+    }
+
+    private func restartSource(
+        _ source: CallAudioSource,
+        callID: Int64,
+        gapReason: AudioIngressGapReason = .sourceUnavailable
+    ) async {
         guard let current = active, current.callID == callID, !stopping else { return }
         let generation = lifecycleGeneration
         if source == .me {
@@ -908,7 +1017,7 @@ private final class CallAudioHelperRuntime {
                 epoch: -1,
                 firstIngressSequence: 0,
                 lastIngressSequence: 0,
-                reason: .sourceUnavailable,
+                reason: gapReason,
                 startMs: failedAtMs,
                 endMs: nil
             ),
@@ -954,7 +1063,10 @@ private final class CallAudioHelperRuntime {
                     return
                 }
             case .system:
-                let engine = session.system ?? SystemAudioCaptureEngine(config: AudioConfig())
+                let engine = session.system ?? SystemAudioCaptureEngine(
+                    config: AudioConfig(),
+                    ownerBundleID: session.ownerBundleID
+                )
                 engine.onStreamStopped = { [weak self] in
                     Task { @MainActor in
                         await self?.restartSource(.system, callID: callID)
@@ -970,11 +1082,12 @@ private final class CallAudioHelperRuntime {
                     session = latest
                     let spool = session.spool
                     session.system = engine
-                    session.systemTask = Task {
-                        for await frame in stream {
-                            _ = await spool.consume(frame)
-                        }
-                    }
+                    session.systemTask = startSystemConsumptionTask(
+                        stream: stream,
+                        engine: engine,
+                        spool: spool,
+                        callID: callID
+                    )
                     session.actual = CallSourceSelection(
                         me: session.actual.me,
                         system: true

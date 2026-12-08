@@ -15,6 +15,9 @@ struct SystemAudioCaptureStartCancelled: Error, Sendable, Equatable {
 /// lifecycle fields remain isolated to MainActor.
 final class SystemAudioCaptureEngine: @unchecked Sendable {
     private let config: AudioConfig
+    private let ownerBundleID: String?
+    private let forceOwnerTap: Bool
+    private var forcedGlobalFallback = false
     private let lifecycle: SystemAudioCaptureLifecycle<SystemAudioTapSession>
     private let frameAdmission = SystemAudioFrameAdmission<
         SystemAudioTapSession,
@@ -26,15 +29,23 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     private var nextIngressSequence: Int64 = 0
     private var lastAcceptedIngressSequence: Int64?
     private var completedGaps: [AudioIngressGap] = []
+    private(set) var activeTapTarget: SystemAudioTapTarget = .global
 
     /// The aggregate device or tap became unavailable mid-run. The feed is
     /// closed and AudioCoordinator may rebuild the complete tap session.
     var onStreamStopped: (@Sendable () -> Void)?
 
     @MainActor
-    init(config: AudioConfig) {
+    init(config: AudioConfig, ownerBundleID: String? = nil, forceOwnerTap: Bool = false) {
         self.config = config
+        self.ownerBundleID = ownerBundleID
+        self.forceOwnerTap = forceOwnerTap
         self.lifecycle = SystemAudioCaptureLifecycle()
+    }
+
+    @MainActor
+    func forceGlobalFallback() {
+        forcedGlobalFallback = true
     }
 
     var latestAcceptedIngressSequence: Int64? {
@@ -71,8 +82,14 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
                 throw SystemAudioCaptureStartInvalidated()
             }
 
+            let runningApplications = MeetingDetector.runningApplicationsSnapshot()
+            let ownerTapAllowed = !forcedGlobalFallback
+                && (forceOwnerTap || UserDefaults.standard.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey))
             let session = try await SystemAudioTapSession.create(
                 publisher: sink.publisher,
+                ownerBundleID: ownerTapAllowed ? ownerBundleID : nil,
+                ownerTapEnabled: ownerTapAllowed,
+                runningApplications: runningApplications,
                 becameUnavailable: { [weak self] session in
                     DispatchQueue.main.async {
                         self?.sessionBecameUnavailable(session)
@@ -109,6 +126,7 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
             }
 
             self.session = session
+            self.activeTapTarget = session.tapTarget
             frameAdmission.open(session: session, sink: sink)
             running = true
             return sink.publisher.stream
@@ -220,12 +238,15 @@ private final class SystemAudioTapSession: @unchecked Sendable {
     typealias BecameUnavailable = @Sendable (SystemAudioTapSession) -> Void
 
     let format: AudioStreamBasicDescription
+    let tapTarget: SystemAudioTapTarget
     private let tapID: AudioObjectID
     private let aggregateDeviceID: AudioObjectID
     private let ioProcID: AudioDeviceIOProcID
     private let becameUnavailable: BecameUnavailable
     private let delivery: RealtimeAudioIngress
     private var callbackLease: Unmanaged<RealtimeAudioIngress>?
+    private var processListListenerBlock: AudioObjectPropertyListenerBlock?
+    private var stopped = false
     private var teardown = AudioResourceTeardown()
 
 
@@ -234,6 +255,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         aggregateDeviceID: AudioObjectID,
         ioProcID: AudioDeviceIOProcID,
         format: AudioStreamBasicDescription,
+        tapTarget: SystemAudioTapTarget,
         delivery: RealtimeAudioIngress,
         becameUnavailable: @escaping BecameUnavailable
     ) {
@@ -241,6 +263,7 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.format = format
+        self.tapTarget = tapTarget
         self.delivery = delivery
         callbackLease = .passRetained(delivery)
         self.becameUnavailable = becameUnavailable
@@ -248,18 +271,35 @@ private final class SystemAudioTapSession: @unchecked Sendable {
 
     private static let controlQueue = DispatchQueue(label: "gg.zbs.eye.system-audio-control", qos: .userInitiated)
 
-    static func create(publisher: AudioIngressPublisher,
-                       becameUnavailable: @escaping BecameUnavailable) async throws -> SystemAudioTapSession {
+    static func create(
+        publisher: AudioIngressPublisher,
+        ownerBundleID: String?,
+        ownerTapEnabled: Bool,
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry],
+        becameUnavailable: @escaping BecameUnavailable
+    ) async throws -> SystemAudioTapSession {
         try await withCheckedThrowingContinuation { continuation in
             controlQueue.async {
-                do { continuation.resume(returning: try createSynchronously(publisher: publisher, becameUnavailable: becameUnavailable)) }
-                catch { continuation.resume(throwing: error) }
+                do {
+                    continuation.resume(
+                        returning: try createSynchronously(
+                            publisher: publisher,
+                            ownerBundleID: ownerBundleID,
+                            ownerTapEnabled: ownerTapEnabled,
+                            runningApplications: runningApplications,
+                            becameUnavailable: becameUnavailable
+                        )
+                    )
+                } catch { continuation.resume(throwing: error) }
             }
         }
     }
 
     private static func createSynchronously(
         publisher: AudioIngressPublisher,
+        ownerBundleID: String?,
+        ownerTapEnabled: Bool,
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry],
         becameUnavailable: @escaping BecameUnavailable
     ) throws -> SystemAudioTapSession {
         // Do not exclude Eye's process here. On macOS 26.1 a global tap that
@@ -269,29 +309,65 @@ private final class SystemAudioTapSession: @unchecked Sendable {
         // active. Eye does not play media while a Call owns audio, so an empty
         // exclusion list preserves the authoritative system track without a
         // normal Call feedback path.
-        let tapDescription: CATapDescription
-        if let rawOutputUID = UserDefaults.standard.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawOutputUID.isEmpty {
-            if AudioInputDevices.shouldUsePinnedOutputDevice(uid: rawOutputUID) {
-                // Capture the calling app's virtual speaker before its relay plays
-                // the mix on physical headphones. Never count both relay legs.
-                tapDescription = CATapDescription(excludingProcesses: [], deviceUID: rawOutputUID, stream: 0)
-            } else {
+        let rawOutputUID = UserDefaults.standard.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pinnedUsable: Bool
+        if let rawOutputUID, !rawOutputUID.isEmpty {
+            pinnedUsable = AudioInputDevices.shouldUsePinnedOutputDevice(uid: rawOutputUID)
+            if !pinnedUsable {
                 Log.audio.warning("system_audio_pinned_output_inactive_fallback_global")
-                tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
             }
         } else {
-            tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            pinnedUsable = false
         }
-        tapDescription.name = "ZBS Eye System Audio"
-        tapDescription.isPrivate = true
-
-        var tapID = AudioObjectID(kAudioObjectUnknown)
-        try check(
-            AudioHardwareCreateProcessTap(tapDescription, &tapID),
-            "Create system-audio tap"
+        let ownerObjectIDs: [AudioObjectID]
+        if ownerTapEnabled, let ownerBundleID {
+            ownerObjectIDs = MeetingDetector.ownerAudioProcessObjects(
+                forOwnerBundleID: ownerBundleID,
+                runningApplications: runningApplications
+            ).objectIDs
+        } else {
+            ownerObjectIDs = []
+        }
+        let plannedTarget = SystemAudioOwnerTapPolicy.resolveTarget(
+            ownerBundleID: ownerBundleID,
+            featureEnabled: ownerTapEnabled,
+            ownerProcessObjectIDs: ownerObjectIDs,
+            pinnedOutputUID: rawOutputUID,
+            pinnedOutputUsable: pinnedUsable
         )
+
+        var actualTarget = plannedTarget
+        var tapID = AudioObjectID(kAudioObjectUnknown)
+
+        func createTap(for target: SystemAudioTapTarget) -> OSStatus {
+            let description: CATapDescription
+            switch target {
+            case let .ownerProcesses(_, objectIDs):
+                description = CATapDescription(stereoMixdownOfProcesses: objectIDs)
+            case let .pinnedDevice(uid):
+                // Capture the calling app's virtual speaker before its relay plays
+                // the mix on physical headphones. Never count both relay legs.
+                description = CATapDescription(excludingProcesses: [], deviceUID: uid, stream: 0)
+            case .global:
+                description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            }
+            description.name = "ZBS Eye System Audio"
+            description.isPrivate = true
+            return AudioHardwareCreateProcessTap(description, &tapID)
+        }
+
+        let initialStatus = createTap(for: plannedTarget)
+        if initialStatus != noErr {
+            if case .ownerProcesses = plannedTarget {
+                Log.audio.warning("system_audio_owner_tap_failed_fallback_global status=\(initialStatus)")
+                actualTarget = .global
+                try check(createTap(for: .global), "Create system-audio tap")
+            } else {
+                try check(initialStatus, "Create system-audio tap")
+            }
+        }
+        Log.audio.info("system_audio_tap_created mode=\(actualTarget.descriptionTag, privacy: .public)")
 
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
@@ -343,10 +419,17 @@ private final class SystemAudioTapSession: @unchecked Sendable {
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: ioProcID,
                 format: format,
+                tapTarget: actualTarget,
                 delivery: delivery,
                 becameUnavailable: becameUnavailable
             )
             session.installDeviceAliveListener()
+            if case let .ownerProcesses(bundleID, objectIDs) = actualTarget {
+                session.installProcessListListener(
+                    ownerBundleID: bundleID,
+                    initialObjectIDs: Set(objectIDs)
+                )
+            }
             return session
         } catch {
             if let ioProcID {
@@ -391,8 +474,10 @@ private final class SystemAudioTapSession: @unchecked Sendable {
     }
 
     private func stopAndDestroySynchronously() -> SystemAudioCaptureTeardownOutcome {
+        stopped = true
         closeDelivery()
         removeDeviceAliveListener()
+        removeProcessListListener()
         let result = teardown.run(
             stop: { AudioDeviceStop(aggregateDeviceID, ioProcID) },
             destroyIO: { AudioDeviceDestroyIOProcID(aggregateDeviceID, ioProcID) },
@@ -431,6 +516,74 @@ private final class SystemAudioTapSession: @unchecked Sendable {
             systemAudioDeviceAliveListener,
             Unmanaged.passUnretained(self).toOpaque()
         )
+    }
+
+    private func installProcessListListener(
+        ownerBundleID: String,
+        initialObjectIDs: Set<AudioObjectID>
+    ) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, !self.stopped else { return }
+            Task { @MainActor [weak self] in
+                let runningApplications = MeetingDetector.runningApplicationsSnapshot()
+                Self.controlQueue.async { [weak self] in
+                    self?.reconcileOwnerProcesses(
+                        ownerBundleID: ownerBundleID,
+                        expectedObjectIDs: initialObjectIDs,
+                        runningApplications: runningApplications
+                    )
+                }
+            }
+        }
+        if AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            Self.controlQueue,
+            block
+        ) == noErr {
+            processListListenerBlock = block
+        }
+    }
+
+    private func removeProcessListListener() {
+        guard let block = processListListenerBlock else { return }
+        processListListenerBlock = nil
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        _ = AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            Self.controlQueue,
+            block
+        )
+    }
+
+    private func reconcileOwnerProcesses(
+        ownerBundleID: String,
+        expectedObjectIDs: Set<AudioObjectID>,
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
+    ) {
+        guard !stopped else { return }
+        let current = Set(
+            MeetingDetector.ownerAudioProcessObjects(
+                forOwnerBundleID: ownerBundleID,
+                runningApplications: runningApplications
+            ).objectIDs
+        )
+        guard current != expectedObjectIDs else { return }
+        Log.audio.info(
+            "system_audio_owner_process_list_changed bundle=\(ownerBundleID, privacy: .public) before=\(expectedObjectIDs.count) after=\(current.count)"
+        )
+        stopped = true
+        becameUnavailable(self)
     }
 
     fileprivate func deviceAlivePropertyChanged() {

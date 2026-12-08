@@ -28,6 +28,7 @@ enum AudioCaptureProbe {
     private struct Report: Codable {
         let microphoneUID: String?
         let speakerUID: String?
+        let systemTapMode: String
         let microphone: Metrics
         let system: Metrics
         let microphoneGaps: Int
@@ -35,6 +36,13 @@ enum AudioCaptureProbe {
         let microphoneStopped: Bool
         let systemStopped: Bool
         let errors: [String]
+    }
+
+    private static func argumentValue(after flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+        let raw = args[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw.isEmpty ? nil : raw
     }
 
     static func run() async -> Int32 {
@@ -53,8 +61,18 @@ enum AudioCaptureProbe {
         }
         deadline.resume()
         defer { deadline.cancel() }
-        let mic = AudioCaptureEngine(config: AudioConfig())
-        let system = SystemAudioCaptureEngine(config: AudioConfig())
+        let inputOverride = argumentValue(after: "--input")
+        let ownerOverride = argumentValue(after: "--owner")
+        let mic = AudioCaptureEngine(
+            config: AudioConfig(),
+            inputDeviceUID: inputOverride,
+            allowBluetoothDefault: inputOverride != nil
+        )
+        let system = SystemAudioCaptureEngine(
+            config: AudioConfig(),
+            ownerBundleID: ownerOverride,
+            forceOwnerTap: ownerOverride != nil
+        )
         var micMetrics = Metrics(), systemMetrics = Metrics()
         var errors: [String] = []
         var micTask: Task<Void, Never>?, systemTask: Task<Void, Never>?
@@ -72,6 +90,7 @@ enum AudioCaptureProbe {
         await micTask?.value; await systemTask?.value
         let report = Report(microphoneUID: mic.inputDeviceUID,
             speakerUID: UserDefaults.standard.string(forKey: "zbseye.audio.outputDeviceUID"),
+            systemTapMode: system.activeTapTarget.descriptionTag,
             microphone: micMetrics, system: systemMetrics,
             microphoneGaps: mic.drainIngressGaps().count, systemGaps: system.drainIngressGaps().count,
             microphoneStopped: micStop.isConfirmedStopped, systemStopped: systemStop.isConfirmedStopped,

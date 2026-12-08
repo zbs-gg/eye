@@ -115,6 +115,14 @@ final class AudioSettingsStore {
         }
     }
 
+    /// Feature-gated owner-process system-audio tap for automatic Calls (`false` by default).
+    var ownerScopedSystemAudio: Bool {
+        didSet {
+            guard ownerScopedSystemAudio != oldValue else { return }
+            defaults.set(ownerScopedSystemAudio, forKey: SystemAudioOwnerTapPolicy.featureFlagKey)
+        }
+    }
+
     /// Runtime-only: a meeting/call is currently detected (fed by MeetingDetector). NOT persisted.
     var meetingActive: Bool = false
 
@@ -268,6 +276,7 @@ final class AudioSettingsStore {
         self.applicationPicker = applicationPicker
         preferredInputDeviceUID = Self.nonEmpty(d.string(forKey: AudioInputDevices.preferredInputDeviceUIDKey))
         recordSystemAudio = (d.object(forKey: Self.sysKey) == nil) ? true : d.bool(forKey: Self.sysKey)
+        ownerScopedSystemAudio = d.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey)
         migrationNudgeSeen = d.bool(forKey: Self.nudgeKey)
         if let raw = d.string(forKey: Self.callRecordingModeKey),
            let persisted = CallRecordingMode(rawValue: raw) {

@@ -1,5 +1,66 @@
 import Foundation
 
+enum SystemAudioTapTarget: Equatable, Sendable {
+    case global
+    case pinnedDevice(String)
+    case ownerProcesses(bundleID: String, objectIDs: [UInt32])
+
+    var descriptionTag: String {
+        switch self {
+        case .global:
+            return "global"
+        case let .pinnedDevice(uid):
+            return "pinned:\(uid)"
+        case let .ownerProcesses(bundleID, objectIDs):
+            return "owner:\(bundleID):\(objectIDs.count)"
+        }
+    }
+}
+
+enum SystemAudioOwnerTapPolicy {
+    static let featureFlagKey = "zbseye.audio.ownerScopedSystemAudio"
+    static let silenceFallbackThresholdMs: Int64 = 10_000
+    static let audiblePeakThreshold: Float = 0.000_5
+
+    static func resolveTarget(
+        ownerBundleID: String?,
+        featureEnabled: Bool,
+        ownerProcessObjectIDs: [UInt32],
+        pinnedOutputUID: String?,
+        pinnedOutputUsable: Bool
+    ) -> SystemAudioTapTarget {
+        if featureEnabled,
+           let rawOwner = ownerBundleID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawOwner.isEmpty,
+           !CallAudioAutomaticOwnerRolePolicy.isKrispRelayBundleID(rawOwner) {
+            let uniqueIDs = Array(Set(ownerProcessObjectIDs)).sorted()
+            if !uniqueIDs.isEmpty {
+                return .ownerProcesses(bundleID: rawOwner, objectIDs: uniqueIDs)
+            }
+        }
+        if let rawPinned = pinnedOutputUID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawPinned.isEmpty,
+           pinnedOutputUsable {
+            return .pinnedDevice(rawPinned)
+        }
+        return .global
+    }
+
+    struct SilenceWatchdog: Sendable, Equatable {
+        private(set) var silentSinceMs: Int64?
+
+        mutating func record(peak: Float, ownerOutputActive: Bool, nowMs: Int64) -> Bool {
+            if peak >= SystemAudioOwnerTapPolicy.audiblePeakThreshold || !ownerOutputActive {
+                silentSinceMs = nil
+                return false
+            }
+            let started = silentSinceMs ?? nowMs
+            silentSinceMs = started
+            return (nowMs - started) >= SystemAudioOwnerTapPolicy.silenceFallbackThresholdMs
+        }
+    }
+}
+
 enum SystemAudioCaptureTeardownOutcome: Sendable, Equatable {
     case notNeeded
     case stopped

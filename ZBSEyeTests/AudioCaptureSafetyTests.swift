@@ -185,4 +185,108 @@ final class AudioCaptureSafetyTests: XCTestCase {
         XCTAssertTrue(callFallback.fellBackFromMissingPin)
         XCTAssertEqual(callFallback.uid, "AirPods-Mic")
     }
+
+    func testOwnerTapPolicyRespectsFeatureFlagAndFallbacks() {
+        // Flag disabled: stays global (or pinned device if usable), never owner-scoped.
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "us.zoom.xos",
+                featureEnabled: false,
+                ownerProcessObjectIDs: [42, 43],
+                pinnedOutputUID: nil,
+                pinnedOutputUsable: false
+            ),
+            .global
+        )
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "us.zoom.xos",
+                featureEnabled: false,
+                ownerProcessObjectIDs: [42],
+                pinnedOutputUID: "KrispAudioDeviceSpeaker",
+                pinnedOutputUsable: true
+            ),
+            .pinnedDevice("KrispAudioDeviceSpeaker")
+        )
+
+        // Flag enabled + valid owner objects -> deduplicated sorted owner processes.
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "us.zoom.xos",
+                featureEnabled: true,
+                ownerProcessObjectIDs: [99, 42, 99],
+                pinnedOutputUID: "KrispAudioDeviceSpeaker",
+                pinnedOutputUsable: true
+            ),
+            .ownerProcesses(bundleID: "us.zoom.xos", objectIDs: [42, 99])
+        )
+
+        // Krisp relay can never be an owner tap target.
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "ai.krisp.krispMac",
+                featureEnabled: true,
+                ownerProcessObjectIDs: [144],
+                pinnedOutputUID: nil,
+                pinnedOutputUsable: false
+            ),
+            .global
+        )
+
+        // Empty owner objects fall back cleanly to pinned device (if usable) or global.
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "com.apple.Safari",
+                featureEnabled: true,
+                ownerProcessObjectIDs: [],
+                pinnedOutputUID: nil,
+                pinnedOutputUsable: false
+            ),
+            .global
+        )
+        XCTAssertEqual(
+            SystemAudioOwnerTapPolicy.resolveTarget(
+                ownerBundleID: "com.apple.Safari",
+                featureEnabled: true,
+                ownerProcessObjectIDs: [],
+                pinnedOutputUID: "KrispAudioDeviceSpeaker",
+                pinnedOutputUsable: true
+            ),
+            .pinnedDevice("KrispAudioDeviceSpeaker")
+        )
+    }
+
+    func testOwnerTapSilenceWatchdogTriggersOnlyOnSustainedSilenceWithActiveOwnerOutput() {
+        var watchdog = SystemAudioOwnerTapPolicy.SilenceWatchdog()
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 1_000))
+        XCTAssertFalse(watchdog.record(peak: 0.000_1, ownerOutputActive: true, nowMs: 10_999))
+        XCTAssertTrue(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 11_000))
+
+        // An audible buffer resets the timer.
+        XCTAssertFalse(watchdog.record(peak: 0.01, ownerOutputActive: true, nowMs: 12_000))
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 15_000))
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 24_999))
+        XCTAssertTrue(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 25_000))
+
+        // Silence when owner output is inactive (remote side quiet) never triggers fallback.
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: false, nowMs: 26_000))
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: false, nowMs: 50_000))
+        XCTAssertFalse(watchdog.record(peak: 0, ownerOutputActive: true, nowMs: 51_000))
+    }
+
+    @MainActor
+    func testAudioSettingsStoreDefaultsOwnerScopedSystemAudioToFalseAndPersists() {
+        let suiteName = "AudioCaptureSafetyTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = AudioSettingsStore(
+            defaults: defaults,
+            applicationNameLookup: { _ in nil },
+            applicationPicker: { nil }
+        )
+        XCTAssertFalse(store.ownerScopedSystemAudio)
+        store.ownerScopedSystemAudio = true
+        XCTAssertTrue(defaults.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey))
+    }
 }

@@ -2322,7 +2322,7 @@ actor MeetingDetector {
     // MARK: CoreAudio and process ownership
 
     @MainActor
-    private static func runningApplicationsSnapshot() -> [CallAudioVisibleRootResolution.RunningApplicationEntry] {
+    static func runningApplicationsSnapshot() -> [CallAudioVisibleRootResolution.RunningApplicationEntry] {
         NSWorkspace.shared.runningApplications.compactMap { application in
             guard let bundleID = application.bundleIdentifier else { return nil }
             return CallAudioVisibleRootResolution.RunningApplicationEntry(
@@ -2331,6 +2331,97 @@ actor MeetingDetector {
                 localizedName: application.localizedName
             )
         }
+    }
+
+    static func ownerAudioProcessObjects(
+        forOwnerBundleID ownerBundleID: String,
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
+    ) -> (objectIDs: [AudioObjectID], outputActive: Bool) {
+        let trimmed = ownerBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !CallAudioAutomaticOwnerRolePolicy.isKrispRelayBundleID(trimmed),
+              let objects = processObjects() else {
+            return ([], false)
+        }
+        let bundleIDsByPID = Dictionary(
+            runningApplications.map { ($0.pid, $0.bundleID) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let currentPID = Int32(ProcessInfo.processInfo.processIdentifier)
+        var matching: [AudioObjectID] = []
+        var anyOutputActive = false
+        for object in objects {
+            guard let pid = pidOf(object), pid > 0,
+                  let owner = resolveOwner(
+                    for: object,
+                    pid: Int32(pid),
+                    currentPID: currentPID,
+                    bundleIDsByPID: bundleIDsByPID,
+                    runningApplications: runningApplications
+                  ),
+                  owner.bundleID == trimmed else {
+                continue
+            }
+            matching.append(object)
+            if runningState(object, selector: kAudioProcessPropertyIsRunningOutput) == true {
+                anyOutputActive = true
+            }
+        }
+        return (matching.sorted(), anyOutputActive)
+    }
+
+    private static func resolveOwner(
+        for object: AudioObjectID,
+        pid: Int32,
+        currentPID: Int32,
+        bundleIDsByPID: [Int32: String],
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
+    ) -> CallAudioApplicationIdentity? {
+        let audioProcessBundleID = bundleIDOf(object)
+        var ancestry = processAncestry(
+            for: pid,
+            bundleIDsByPID: bundleIDsByPID,
+            audioProcessBundleID: audioProcessBundleID
+        )
+        // This check intentionally precedes detached helper -> visible root folding. Otherwise
+        // a short `codex_chronicle` pulse could inherit ChatGPT's root identity and open a Call.
+        guard !CallAudioOwnerResolution.isExcludedExecutableName(
+            ancestry.first?.executableName
+        ) else { return nil }
+        if CallAudioVisibleRootResolution.isWebKitXPCHelper(bundleID: audioProcessBundleID) {
+            let helperDisplayName = NSRunningApplication(processIdentifier: pid)?.localizedName
+                ?? ancestry.first?.executableName
+            guard let webKitHost = CallAudioVisibleRootResolution.webKitHostAncestor(
+                audioProcessBundleID: audioProcessBundleID,
+                audioProcessPID: pid,
+                executableName: helperDisplayName,
+                runningApplications: runningApplications
+            ) else {
+                // An orphan WebKit XPC process without a matching host app must never open a Call.
+                return nil
+            }
+            if !ancestry.contains(where: { $0.pid == webKitHost.pid }) {
+                ancestry.append(webKitHost)
+            }
+        }
+        if let browserRoot = CallAudioBrowserRootResolution.rootAncestor(
+            audioProcessBundleID: audioProcessBundleID,
+            runningApplicationBundleIDs: bundleIDsByPID
+        ),
+        !ancestry.contains(where: { $0.pid == browserRoot.pid }) {
+            ancestry.append(browserRoot)
+        }
+        if let visibleRoot = CallAudioVisibleRootResolution.rootAncestor(
+            audioProcessBundleID: audioProcessBundleID,
+            runningApplicationBundleIDs: bundleIDsByPID
+        ),
+        !ancestry.contains(where: { $0.pid == visibleRoot.pid }) {
+            ancestry.append(visibleRoot)
+        }
+        return CallAudioOwnerResolution.resolve(
+            ancestors: ancestry,
+            currentProcessID: currentPID
+        )
     }
 
     private static func collectAudioProcessEvidence(
@@ -2374,50 +2465,12 @@ actor MeetingDetector {
                 fullAudioStateAuthoritative = false
                 continue
             }
-            let audioProcessBundleID = bundleIDOf(object)
-            var ancestry = processAncestry(
-                for: Int32(pid),
+            guard let owner = resolveOwner(
+                for: object,
+                pid: Int32(pid),
+                currentPID: currentPID,
                 bundleIDsByPID: bundleIDsByPID,
-                audioProcessBundleID: audioProcessBundleID
-            )
-            // This check intentionally precedes detached helper -> visible root folding. Otherwise
-            // a short `codex_chronicle` pulse could inherit ChatGPT's root identity and open a Call.
-            guard !CallAudioOwnerResolution.isExcludedExecutableName(
-                ancestry.first?.executableName
-            ) else { continue }
-            if CallAudioVisibleRootResolution.isWebKitXPCHelper(bundleID: audioProcessBundleID) {
-                let helperDisplayName = NSRunningApplication(processIdentifier: Int32(pid))?.localizedName
-                    ?? ancestry.first?.executableName
-                guard let webKitHost = CallAudioVisibleRootResolution.webKitHostAncestor(
-                    audioProcessBundleID: audioProcessBundleID,
-                    audioProcessPID: Int32(pid),
-                    executableName: helperDisplayName,
-                    runningApplications: runningApplications
-                ) else {
-                    // An orphan WebKit XPC process without a matching host app must never open a Call.
-                    continue
-                }
-                if !ancestry.contains(where: { $0.pid == webKitHost.pid }) {
-                    ancestry.append(webKitHost)
-                }
-            }
-            if let browserRoot = CallAudioBrowserRootResolution.rootAncestor(
-                audioProcessBundleID: audioProcessBundleID,
-                runningApplicationBundleIDs: bundleIDsByPID
-            ),
-            !ancestry.contains(where: { $0.pid == browserRoot.pid }) {
-                ancestry.append(browserRoot)
-            }
-            if let visibleRoot = CallAudioVisibleRootResolution.rootAncestor(
-                audioProcessBundleID: audioProcessBundleID,
-                runningApplicationBundleIDs: bundleIDsByPID
-            ),
-            !ancestry.contains(where: { $0.pid == visibleRoot.pid }) {
-                ancestry.append(visibleRoot)
-            }
-            guard let owner = CallAudioOwnerResolution.resolve(
-                ancestors: ancestry,
-                currentProcessID: currentPID
+                runningApplications: runningApplications
             ) else { continue }
 
             samples.append(
