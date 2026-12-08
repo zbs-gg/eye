@@ -28,13 +28,16 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
     private var nextIngressSequence: Int64 = 0
     private var lastAcceptedIngressSequence: Int64?
     private var completedGaps: [AudioIngressGap] = []
+    @MainActor
     private(set) var activeTapTarget: SystemAudioTapTarget = .global
 
     /// The aggregate device or tap became unavailable mid-run. The feed is
     /// closed and AudioCoordinator may rebuild the complete tap session.
+    @MainActor
     var onStreamStopped: (@Sendable () -> Void)?
     /// The owner application spawned an additional CoreAudio process object mid-call;
     /// callers should rebuild the owner tap immediately without a retry sleep.
+    @MainActor
     var onOwnerTapRefreshNeeded: (@Sendable () -> Void)?
 
     @MainActor
@@ -45,11 +48,13 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
         self.lifecycle = SystemAudioCaptureLifecycle()
     }
 
+    @MainActor
     var latestAcceptedIngressSequence: Int64? {
         frameAdmission.currentSink()?.publisher.latestAcceptedIngressSequence
             ?? lastAcceptedIngressSequence
     }
 
+    @MainActor
     func drainIngressGaps() -> [AudioIngressGap] {
         let result = completedGaps
             + (frameAdmission.currentSink()?.publisher.drainGaps() ?? [])
@@ -126,6 +131,9 @@ final class SystemAudioCaptureEngine: @unchecked Sendable {
             self.activeTapTarget = session.tapTarget
             frameAdmission.open(session: session, sink: sink)
             running = true
+            session.activateOwnerProcessListener(
+                runningApplications: MeetingDetector.runningApplicationsSnapshot()
+            )
             return sink.publisher.stream
         } catch let cancellation as SystemAudioCaptureStartCancelled {
             lifecycle.failStart(token: startToken)
@@ -429,12 +437,6 @@ private final class SystemAudioTapSession: @unchecked Sendable {
                 becameUnavailable: becameUnavailable
             )
             session.installDeviceAliveListener()
-            if case let .ownerProcesses(bundleID, objectIDs) = actualTarget {
-                session.installProcessListListener(
-                    ownerBundleID: bundleID,
-                    initialObjectIDs: Set(objectIDs)
-                )
-            }
             return session
         } catch {
             if let ioProcID {
@@ -521,6 +523,25 @@ private final class SystemAudioTapSession: @unchecked Sendable {
             systemAudioDeviceAliveListener,
             Unmanaged.passUnretained(self).toOpaque()
         )
+    }
+
+    func activateOwnerProcessListener(
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
+    ) {
+        guard case let .ownerProcesses(bundleID, objectIDs) = tapTarget else { return }
+        let initialSet = Set(objectIDs)
+        Self.controlQueue.async { [weak self] in
+            guard let self, !self.stopped else { return }
+            self.installProcessListListener(
+                ownerBundleID: bundleID,
+                initialObjectIDs: initialSet
+            )
+            self.reconcileOwnerProcesses(
+                ownerBundleID: bundleID,
+                expectedObjectIDs: initialSet,
+                runningApplications: runningApplications
+            )
+        }
     }
 
     private func installProcessListListener(

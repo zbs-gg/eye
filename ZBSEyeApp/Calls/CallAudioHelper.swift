@@ -968,6 +968,14 @@ private final class CallAudioHelperRuntime {
                     }
                 }
                 if let stream = try? engine.start() {
+                    let previousTask = active?.microphoneTask
+                    await previousTask?.value
+                    guard !stopping, lifecycleGeneration == generation,
+                          let latest = active, latest.callID == callID else {
+                        _ = engine.stop()
+                        return
+                    }
+                    session = latest
                     let spool = session.spool
                     session.microphone = engine
                     session.microphoneTask = Task {
@@ -1007,8 +1015,14 @@ private final class CallAudioHelperRuntime {
                         _ = await engine.stopAndDrain()
                         return
                     }
-                    // The other leg may have recovered while start suspended.
-                    guard let latest = active, latest.callID == callID else { return }
+                    let previousTask = active?.systemTask
+                    await previousTask?.value
+                    // The other leg may have recovered while draining or restarting.
+                    guard !stopping, lifecycleGeneration == generation,
+                          let latest = active, latest.callID == callID else {
+                        _ = await engine.stopAndDrain()
+                        return
+                    }
                     session = latest
                     let spool = session.spool
                     session.system = engine
