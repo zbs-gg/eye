@@ -39,12 +39,16 @@ struct RecordingStatusView: View {
                 .accessibilityLabel("End call")
             } else if env.recording.isCapturing {
                 screenRow(now: now)
-                if CaptureRepairPresentation(snapshot: env.captureHealth).state == .repairRequired {
+                if env.storageResilience.isDegraded {
+                    compactStorageRow
+                } else if CaptureRepairPresentation(snapshot: env.captureHealth).state == .repairRequired {
                     Button("Repair Capture") {
                         Task { await env.repairCapture() }
                     }
                     .font(.caption)
                 }
+            } else if env.storageResilience.isDegraded {
+                compactStorageRow
             } else if env.recording.lowDiskPaused {
                 HStack(spacing: 6) {
                     Circle().fill(Color.orange).frame(width: 8, height: 8)
@@ -95,12 +99,16 @@ struct RecordingStatusView: View {
                     systemAudioRow
                 }
                 audioModeRow
-                if CaptureRepairPresentation(snapshot: env.captureHealth).state == .repairRequired {
+                if env.storageResilience.isDegraded {
+                    storageStatusRow
+                } else if CaptureRepairPresentation(snapshot: env.captureHealth).state == .repairRequired {
                     Button("Repair Capture") {
                         Task { await env.repairCapture() }
                     }
                     .font(.caption)
                 }
+            } else if env.storageResilience.isDegraded {
+                storageStatusRow
             } else if env.recording.lowDiskPaused {
                 HStack(spacing: 6) {
                     Circle().fill(Color.orange).frame(width: 8, height: 8)
@@ -291,6 +299,58 @@ struct RecordingStatusView: View {
                 .frame(width: 14)
             Text(text).font(.caption)
                 .foregroundStyle(warn ? Color.orange : Color.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var compactStorageRow: some View {
+        let resilience = env.storageResilience
+        HStack(spacing: 6) {
+            Text(storageStatusLabel(resilience))
+                .font(.caption)
+                .foregroundStyle(resilience.phase == .storageUnavailable ? Color.red : Color.orange)
+            if resilience.phase != .drainingToPrimary {
+                Button("Reconnect Storage") {
+                    Task { await env.reconnectStorageNow() }
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var storageStatusRow: some View {
+        let resilience = env.storageResilience
+        VStack(alignment: .leading, spacing: 4) {
+            sourceRow(
+                active: false,
+                warn: true,
+                icon: resilience.phase == .storageUnavailable
+                    ? "externaldrive.badge.exclamationmark"
+                    : "externaldrive.trianglebadge.exclamationmark",
+                text: storageStatusLabel(resilience)
+            )
+            if resilience.phase != .drainingToPrimary {
+                Button("Reconnect Storage") {
+                    Task { await env.reconnectStorageNow() }
+                }
+                .font(.caption)
+            }
+        }
+    }
+
+    private func storageStatusLabel(_ resilience: StorageResilienceSnapshot) -> String {
+        switch resilience.phase {
+        case .online:
+            return String(localized: "Storage online")
+        case .reconnecting:
+            return String(localized: "Reconnecting storage…")
+        case .localSpoolActive:
+            return String(localized: "External disk offline — buffering locally (\(resilience.pendingSpoolTotal) items)")
+        case .drainingToPrimary:
+            return String(localized: "Moving \(resilience.pendingSpoolTotal) buffered items to external disk…")
+        case .storageUnavailable:
+            return String(localized: "Storage offline — recording paused")
         }
     }
 }

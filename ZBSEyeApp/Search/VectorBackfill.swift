@@ -14,6 +14,7 @@ import GRDB
 actor VectorBackfill {
     private let db: ZBSEyeDatabase
     private let embedder: EmbeddingService
+    private let onStorageIOError: (@Sendable (any Error) async -> Void)?
     private var running = false
     private weak var computeCoordinator: AIComputeCoordinator?
     private var suspensionLedger = VectorBackfillSuspensionLedger()
@@ -44,9 +45,14 @@ actor VectorBackfill {
     private enum EmbedOutcome { case value([Float]?), deferred }
     private struct QueueItem: Sendable { let rowId: Int64; let kind: Int64; let ts: Int64 }
 
-    init(db: ZBSEyeDatabase, embedder: EmbeddingService) {
+    init(
+        db: ZBSEyeDatabase,
+        embedder: EmbeddingService,
+        onStorageIOError: (@Sendable (any Error) async -> Void)? = nil
+    ) {
         self.db = db
         self.embedder = embedder
+        self.onStorageIOError = onStorageIOError
     }
 
     /// Attached once by AppEnvironment after the coordinator has retained this
@@ -130,6 +136,9 @@ actor VectorBackfill {
             let batch: [QueueItem]
             do { batch = try await nextBatch(limit: batchSize) }
             catch {
+                if ZBSEyeDatabase.isRecoverableIOError(error), let onStorageIOError {
+                    Task { await onStorageIOError(error) }
+                }
                 Log.app.error("embed-queue batch read failed: \(String(describing: error), privacy: .public)")
                 return .blocked   // whole-DB read outage (not one bad row) — back off, leave everything queued
             }
@@ -172,6 +181,13 @@ actor VectorBackfill {
                     progressed = true
                     writeFailStreak = 0
                 } catch {
+                    if ZBSEyeDatabase.isRecoverableIOError(error) {
+                        if let onStorageIOError {
+                            Task { await onStorageIOError(error) }
+                        }
+                        Log.app.error("embed-queue write storage error: \(String(describing: error), privacy: .public)")
+                        return .blocked
+                    }
                     writeFailStreak += 1
                     Log.app.error("embed-queue write failed: \(String(describing: error), privacy: .public)")
                     if writeFailStreak >= 10 { return .blocked }

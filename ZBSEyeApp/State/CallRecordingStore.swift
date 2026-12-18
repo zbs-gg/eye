@@ -72,6 +72,13 @@ final class CallRecordingStore {
     @ObservationIgnored var onEndCompleted: @MainActor (CallStopReason, Bool) -> Void = { _, _ in }
     @ObservationIgnored var waitForNativeScreenshotRelease:
         @MainActor @Sendable () async -> Void = {}
+    @ObservationIgnored var isStorageSpoolingLocally: @MainActor () -> Bool = { false }
+    @ObservationIgnored var ensureStorageReadyBeforeCall:
+        (@MainActor @Sendable () async -> Void)?
+    @ObservationIgnored var startOverflowCall:
+        (@MainActor @Sendable (CallSourceSelection, CallRecordingMode, String, String?) async throws -> CallCoordinatorSnapshot)?
+    @ObservationIgnored var endOverflowCall:
+        (@MainActor @Sendable (SealedCallEndDisposition) async throws -> CallCoordinatorSnapshot)?
 
     var isActive: Bool {
         switch snapshot.phase {
@@ -192,6 +199,18 @@ final class CallRecordingStore {
                     self.snapshot = await coordinator.snapshot()
                     return
                 }
+                if self.isStorageSpoolingLocally() {
+                    await self.ensureStorageReadyBeforeCall?()
+                }
+                if self.isStorageSpoolingLocally(), let startOverflowCall = self.startOverflowCall {
+                    self.snapshot = try await startOverflowCall(
+                        requested,
+                        mode,
+                        UUID().uuidString,
+                        nil
+                    )
+                    return
+                }
                 self.snapshot = try await coordinator.start(
                     request: requested,
                     recordingMode: mode,
@@ -256,13 +275,25 @@ final class CallRecordingStore {
                     self.snapshot = await coordinator.snapshot()
                     return
                 }
-                self.snapshot = try await coordinator.start(
-                    request: requested,
-                    recordingMode: mode,
-                    idempotencyKey: idempotencyKey,
-                    startAdmissionLease: startAdmissionLease,
-                    ownerBundleID: ownerBundleID
-                )
+                if self.isStorageSpoolingLocally() {
+                    await self.ensureStorageReadyBeforeCall?()
+                }
+                if self.isStorageSpoolingLocally(), let startOverflowCall = self.startOverflowCall {
+                    self.snapshot = try await startOverflowCall(
+                        requested,
+                        mode,
+                        idempotencyKey,
+                        ownerBundleID
+                    )
+                } else {
+                    self.snapshot = try await coordinator.start(
+                        request: requested,
+                        recordingMode: mode,
+                        idempotencyKey: idempotencyKey,
+                        startAdmissionLease: startAdmissionLease,
+                        ownerBundleID: ownerBundleID
+                    )
+                }
                 if self.automaticStartAdmissionGeneration != admissionGeneration
                     || !self.automaticStartAdmissionAllowed() {
                     self.automaticStartAdmissionClosedGeneration = generation
@@ -566,6 +597,16 @@ final class CallRecordingStore {
             self.errorMessage = nil
             do {
                 await self.drainEndIntentPreparations()
+                if completedCallID == -1, let endOverflowCall = self.endOverflowCall {
+                    sealedDisposition = self.pendingEndDisposition ?? requested
+                    self.endJoinOpen = false
+                    self.snapshot = try await endOverflowCall(sealedDisposition ?? requested)
+                    return CallTerminationOutcome(
+                        callID: completedCallID,
+                        disposition: sealedDisposition,
+                        snapshot: self.snapshot
+                    )
+                }
                 let initialReason = self.pendingEndDisposition?.stopReason ?? requested.stopReason
                 let prepared = try await coordinator.prepareEnd(initialReason: initialReason)
                 // A stronger user/privacy intent can join while physical audio/spool teardown is

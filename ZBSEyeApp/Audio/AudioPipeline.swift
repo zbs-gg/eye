@@ -70,6 +70,24 @@ actor AudioPipeline {
         // channel in the name — otherwise the mic and system pipelines could collide on the same ms+seq.
         let rel = "audio_\(channel)_\(Int64(ts.timeIntervalSince1970 * 1000))_\(seq).m4a"
         let url = storage.url(forRelative: rel)
+        let useSpool = await ingest.shouldUseOverflowSpool()
+        if useSpool, let stagingURL = await ingest.stagingAudioFileURL(relativePath: rel) {
+            defer { try? FileManager.default.removeItem(at: stagingURL) }
+            do {
+                let bytes = try Self.writeM4A(samples: accumulator, sampleRate: sampleRate,
+                                              targetRate: config.targetSampleRate, to: stagingURL)
+                _ = try await ingest.ingest(
+                    AudioCaptureRecord(
+                        timestamp: ts, relativePath: rel, durationSec: durationSec,
+                        channel: channel, bytes: bytes > 0 ? bytes : nil
+                    ),
+                    sourceFileURL: stagingURL
+                )
+            } catch {
+                Log.audio.error("audio_segment_spool_failed channel=\(self.channel, privacy: .public)")
+            }
+            return
+        }
         do {
             let bytes = try Self.writeM4A(samples: accumulator, sampleRate: sampleRate,
                                           targetRate: config.targetSampleRate, to: url)
@@ -77,9 +95,31 @@ actor AudioPipeline {
             let audioId = try await ingest.ingest(AudioCaptureRecord(
                 timestamp: ts, relativePath: rel, durationSec: durationSec, channel: channel,
                 bytes: bytes > 0 ? bytes : nil))
-            await transcription.enqueue(AudioSegment(audioId: audioId, fileURL: url,
-                                                     ts: ts, durationSec: durationSec, channel: channel))
+            if audioId > 0 {
+                await transcription.enqueue(AudioSegment(audioId: audioId, fileURL: url,
+                                                         ts: ts, durationSec: durationSec, channel: channel))
+            }
         } catch {
+            if ZBSEyeDatabase.isRecoverableIOError(error),
+               let stagingURL = await ingest.stagingAudioFileURL(relativePath: rel) {
+                defer { try? FileManager.default.removeItem(at: stagingURL) }
+                do {
+                    let bytes = try Self.writeM4A(samples: accumulator, sampleRate: sampleRate,
+                                                  targetRate: config.targetSampleRate, to: stagingURL)
+                    _ = try await ingest.ingest(
+                        AudioCaptureRecord(
+                            timestamp: ts, relativePath: rel, durationSec: durationSec,
+                            channel: channel, bytes: bytes > 0 ? bytes : nil
+                        ),
+                        sourceFileURL: stagingURL
+                    )
+                    return
+                } catch {
+                    Log.audio.error(
+                        "audio_segment_overflow_fallback_failed channel=\(self.channel, privacy: .public) error=\(String(describing: error), privacy: .public)"
+                    )
+                }
+            }
             Log.audio.error("audio_segment_write_or_ingest_failed channel=\(self.channel, privacy: .public)")
             try? FileManager.default.removeItem(at: url)   // don't leave an orphan file
         }

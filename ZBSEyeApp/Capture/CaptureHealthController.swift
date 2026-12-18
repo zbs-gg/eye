@@ -164,7 +164,8 @@ final class CaptureHealthController {
     /// must not retire a healthy stream or persist a false recovery interval.
     /// Return whether this is a failure that the caller should log.
     func recordScreenIngestFailure(_ error: any Error, nowMs: Int64) -> Bool {
-        guard !(error is CancellationError) else { return false }
+        guard !(error is CancellationError),
+              !ZBSEyeDatabase.isRecoverableIOError(error) else { return false }
         recordScreenPipelineFailure(.screenRequestFailed, nowMs: nowMs)
         return true
     }

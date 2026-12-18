@@ -138,12 +138,16 @@ enum ZBSEyeMCPServer {
                     kind: kind,
                     limit: limit ?? 25)
                 do {
-                    let resolution = try await historySearch.search(query: q, filters: filters)
-                    let coverage = await coverageDisclosure(
-                        coverageQuery,
-                        from: filters.from,
-                        to: filters.to
-                    )
+                    let resolution = try await Self.withAutoReopen(db: db) {
+                        try await historySearch.search(query: q, filters: filters)
+                    }
+                    let coverage = await Self.withAutoReopen(db: db) {
+                        await coverageDisclosure(
+                            coverageQuery,
+                            from: filters.from,
+                            to: filters.to
+                        )
+                    }
                     return .init(content: [
                         .text(Self.formatResults(
                             q,
@@ -186,13 +190,15 @@ enum ZBSEyeMCPServer {
                     toMs = nil
                 }
                 do {
-                    let page = try await callEvidence.listCalls(
-                        query: args["query"]?.stringValue,
-                        fromMs: fromMs,
-                        toMs: toMs,
-                        limit: pagination.limit,
-                        offset: pagination.offset
-                    )
+                    let page = try await Self.withAutoReopen(db: db) {
+                        try await callEvidence.listCalls(
+                            query: args["query"]?.stringValue,
+                            fromMs: fromMs,
+                            toMs: toMs,
+                            limit: pagination.limit,
+                            offset: pagination.offset
+                        )
+                    }
                     return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
                 } catch {
                     return .init(content: [.text("Invalid or unavailable call evidence request.")], isError: true)
@@ -207,7 +213,9 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("Typed call_id required; alternate roots are not accepted.")], isError: true)
                 }
                 do {
-                    guard let envelope = try await callEvidence.envelope(callID: callID) else {
+                    guard let envelope = try await Self.withAutoReopen(db: db, {
+                        try await callEvidence.envelope(callID: callID)
+                    }) else {
                         return .init(content: [.text("Call not found.")], isError: true)
                     }
                     return .init(content: [.text(try MCPCallEvidenceCoordinator.json(envelope))])
@@ -227,11 +235,13 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("limit must be 1...100 and offset must be >= 0")], isError: true)
                 }
                 do {
-                    let page = try await callEvidence.bookmarks(
-                        callID: callID,
-                        limit: pagination.limit,
-                        offset: pagination.offset
-                    )
+                    let page = try await Self.withAutoReopen(db: db) {
+                        try await callEvidence.bookmarks(
+                            callID: callID,
+                            limit: pagination.limit,
+                            offset: pagination.offset
+                        )
+                    }
                     return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
                 } catch {
                     return .init(content: [.text("Invalid or unavailable call evidence request.")], isError: true)
@@ -254,22 +264,26 @@ enum ZBSEyeMCPServer {
                 }
                 do {
                     if format == "raw" {
-                        let page = try await callEvidence.transcript(
-                            callID: callID,
-                            selector: args["selector"]?.stringValue ?? "preferred",
-                            bookmarkID: args["bookmark_id"]?.stringValue,
-                            limit: pagination.limit,
-                            offset: pagination.offset
-                        )
+                        let page = try await Self.withAutoReopen(db: db) {
+                            try await callEvidence.transcript(
+                                callID: callID,
+                                selector: args["selector"]?.stringValue ?? "preferred",
+                                bookmarkID: args["bookmark_id"]?.stringValue,
+                                limit: pagination.limit,
+                                offset: pagination.offset
+                            )
+                        }
                         return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
                     } else {
-                        let page = try await callEvidence.transcriptTurns(
-                            callID: callID,
-                            selector: args["selector"]?.stringValue ?? "preferred",
-                            bookmarkID: args["bookmark_id"]?.stringValue,
-                            limit: pagination.limit,
-                            offset: pagination.offset
-                        )
+                        let page = try await Self.withAutoReopen(db: db) {
+                            try await callEvidence.transcriptTurns(
+                                callID: callID,
+                                selector: args["selector"]?.stringValue ?? "preferred",
+                                bookmarkID: args["bookmark_id"]?.stringValue,
+                                limit: pagination.limit,
+                                offset: pagination.offset
+                            )
+                        }
                         return .init(content: [.text(try MCPCallEvidenceCoordinator.json(page))])
                     }
                 } catch {
@@ -285,7 +299,11 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("audio_id required (from the search results).")], isError: true)
                 }
                 let detail: AudioDetail?
-                do { detail = try await timeline.audioDetail(id: Int64(id)) }
+                do {
+                    detail = try await Self.withAutoReopen(db: db) {
+                        try await timeline.audioDetail(id: Int64(id))
+                    }
+                }
                 catch {
                     return .init(content: [.text("DB read failed (db_read_failed).")], isError: true)
                 }
@@ -306,7 +324,9 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("time parameter required (ISO8601 or epoch-ms).")], isError: true)
                 }
                 do {
-                    let frame = try await timeline.frameAt(date)
+                    let frame = try await Self.withAutoReopen(db: db) {
+                        try await timeline.frameAt(date)
+                    }
                     let coverage = await coverageDisclosure(coverageQuery, from: date, to: date)
                     return .init(content: [.text(Self.formatFrame(frame, coverage: coverage))])
                 } catch {
@@ -322,7 +342,9 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("from and to required (ISO8601 or epoch-ms).")], isError: true)
                 }
                 do {
-                    let buckets = try await timeline.density(from: from, to: to, bucketMs: 300_000)
+                    let buckets = try await Self.withAutoReopen(db: db) {
+                        try await timeline.density(from: from, to: to, bucketMs: 300_000)
+                    }
                     let coverage = await coverageDisclosure(coverageQuery, from: from, to: to)
                     return .init(content: [
                         .text(Self.formatTimeline(from, to, buckets, coverage: coverage))
@@ -368,7 +390,10 @@ enum ZBSEyeMCPServer {
                         limit: limit,
                         cursor: cursor
                     )
-                    return .init(content: [.text(try await activitySummary.render(request))])
+                    let rendered = try await Self.withAutoReopen(db: db) {
+                        try await activitySummary.render(request)
+                    }
+                    return .init(content: [.text(rendered)])
                 } catch {
                     return .init(
                         content: [.text("Activity summary failed: \(error.localizedDescription)")],
@@ -385,7 +410,11 @@ enum ZBSEyeMCPServer {
                     return .init(content: [.text("frame_id required (from the search results).")], isError: true)
                 }
                 let detail: FrameDetail?
-                do { detail = try await timeline.frameDetail(id: Int64(id)) }
+                do {
+                    detail = try await Self.withAutoReopen(db: db) {
+                        try await timeline.frameDetail(id: Int64(id))
+                    }
+                }
                 catch {
                     return .init(content: [.text("DB read failed (db_read_failed).")], isError: true)
                 }
@@ -657,20 +686,38 @@ enum ZBSEyeMCPServer {
         return out
     }
 
+    private static func withAutoReopen<T: Sendable>(
+        db: ZBSEyeDatabase?,
+        _ operation: () async throws -> T
+    ) async rethrows -> T {
+        let genBefore = db?.poolGeneration
+        do {
+            return try await operation()
+        } catch {
+            guard let db, ZBSEyeDatabase.isRecoverableIOError(error),
+                  (try? db.reopen(ifGenerationIs: genBefore)) != nil else {
+                throw error
+            }
+            return try await operation()
+        }
+    }
+
     private static func formatStatus(db: ZBSEyeDatabase?, dataRoot: URL) async throws -> String {
         guard let db else { throw MCPHistorySearchRoutingError.fallbackUnavailable }
-        let counts = try await db.pool.read { db -> (Int, Int, Int, Int64?, Int64?) in
-            func count(_ table: String) throws -> Int {
-                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") ?? 0
+        let counts = try await withAutoReopen(db: db) {
+            try await db.pool.read { db -> (Int, Int, Int, Int64?, Int64?) in
+                func count(_ table: String) throws -> Int {
+                    try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") ?? 0
+                }
+                let screen = try SystemAppFilter.visibleScreenCaptureStats(in: db)
+                return (
+                    screen.frames,
+                    screen.textBlocks,
+                    try count("audio_captures"),
+                    screen.oldestMs,
+                    screen.newestMs
+                )
             }
-            let screen = try SystemAppFilter.visibleScreenCaptureStats(in: db)
-            return (
-                screen.frames,
-                screen.textBlocks,
-                try count("audio_captures"),
-                screen.oldestMs,
-                screen.newestMs
-            )
         }
         let recording = await mainInstanceCaptureStatus(dataRoot: dataRoot)
         let (frames, texts, audio, oldest, newest) = counts
@@ -709,7 +756,8 @@ enum ZBSEyeMCPServer {
               http.statusCode == 200,
               http.url == url,
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              obj["status"] as? String == "ok",
+              let healthStatus = obj["status"] as? String,
+              healthStatus == "ok" || healthStatus == "degraded",
               let proof = obj["proof"] as? String,
               LocalPeerAuthenticator.verify(
                 proof: proof,
@@ -826,25 +874,27 @@ enum ZBSEyeMCPServer {
         out += "Source: https://github.com/zbs-gg/eye — read README.md / AGENTS.md / BUILD.md, reproduce, "
         out += "fix (local-first, Swift 6 strict concurrency), rebuild with scripts/build-notarized.sh.\n"
         if let db {
-            let info = try await db.pool.read { d -> (String, Int, Int, Int, Int, Int) in
-                func count(_ table: String) throws -> Int {
-                    try Int.fetchOne(d, sql: "SELECT COUNT(*) FROM \(table)") ?? 0
+            let info = try await withAutoReopen(db: db) {
+                try await db.pool.read { d -> (String, Int, Int, Int, Int, Int) in
+                    func count(_ table: String) throws -> Int {
+                        try Int.fetchOne(d, sql: "SELECT COUNT(*) FROM \(table)") ?? 0
+                    }
+                    // ORDER BY rowid = application order (ORDER BY identifier sorts v10 before v2 once two-digit
+                    // migrations exist, misreporting the schema sequence to an agent).
+                    let migrations = try String.fetchAll(
+                        d,
+                        sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"
+                    )
+                    let screen = try SystemAppFilter.visibleScreenCaptureStats(in: d)
+                    return (
+                        migrations.joined(separator: ", "),
+                        screen.frames,
+                        screen.textBlocks,
+                        try count("audio_captures"),
+                        try count("transcriptions"),
+                        try count("browser_visits")
+                    )
                 }
-                // ORDER BY rowid = application order (ORDER BY identifier sorts v10 before v2 once two-digit
-                // migrations exist, misreporting the schema sequence to an agent).
-                let migrations = try String.fetchAll(
-                    d,
-                    sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"
-                )
-                let screen = try SystemAppFilter.visibleScreenCaptureStats(in: d)
-                return (
-                    migrations.joined(separator: ", "),
-                    screen.frames,
-                    screen.textBlocks,
-                    try count("audio_captures"),
-                    try count("transcriptions"),
-                    try count("browser_visits")
-                )
             }
             let (migrations, frames, texts, audio, transcriptions, browserVisits) = info
             out += "DB migrations: \(migrations)\n"

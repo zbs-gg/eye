@@ -15,6 +15,12 @@ struct ZBSEyeApp: App {
     /// An honest icon: a warning if recording is "ongoing" but has actually degraded
     /// (low disk space / SCK is dead and a restart is needed) — rather than a perpetual green dot.
     private var menuBarIcon: String {
+        if env.storageResilience.phase == .storageUnavailable {
+            return "externaldrive.badge.exclamationmark"
+        }
+        if env.storageResilience.isDegraded {
+            return "exclamationmark.triangle.fill"
+        }
         if env.recording.isCapturing {
             let degraded = env.recording.lowDiskPaused
                 || env.captureHealth.aggregate == .recovering

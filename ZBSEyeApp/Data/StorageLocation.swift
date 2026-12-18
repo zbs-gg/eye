@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum StorageLocationError: LocalizedError, Equatable {
@@ -149,6 +150,17 @@ enum StorageLocation {
                                                     in: .userDomainMask, appropriateFor: nil, create: true))
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return support.appendingPathComponent("ZBS Eye", isDirectory: true)
+    }
+
+    /// Anti-split-brain overflow buffer on the internal disk, keyed by a hash of the
+    /// configured target root so buffered items can only drain back into their exact origin.
+    static func overflowSpoolDirectory(forTargetRoot targetRoot: URL) -> URL {
+        let canonical = targetRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        let hashPrefix = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return legacyRoot()
+            .appendingPathComponent("overflow-spool", isDirectory: true)
+            .appendingPathComponent(hashPrefix, isDirectory: true)
     }
 
     /// Whether a NON-default root is configured (for the "move back" UI).

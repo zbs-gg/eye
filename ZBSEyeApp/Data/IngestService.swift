@@ -10,15 +10,27 @@ import GRDB
 actor IngestService {
     private let db: ZBSEyeDatabase
     private let storage: StorageManager
+    private let overflowSpool: OverflowSpoolStore?
+    private let shouldSpoolLocally: (@Sendable () async -> Bool)?
+    private let onStorageIOError: (@Sendable (any Error) async -> Void)?
     private let writeBarrier = IngestWriteBarrier()
 
     // NB: ingest deliberately does NOT embed. Frames/transcripts are written without a vector; the continuous
     // VectorBackfill indexer fills vectors in the background (off the hot path, model unloaded on idle). FTS is
     // instant regardless; semantic search catches up within ~20s. This is what keeps the e5 model out of the
     // per-frame path (it used to be loaded 24/7 and embed every capture).
-    init(db: ZBSEyeDatabase, storage: StorageManager) {
+    init(
+        db: ZBSEyeDatabase,
+        storage: StorageManager,
+        overflowSpool: OverflowSpoolStore? = nil,
+        shouldSpoolLocally: (@Sendable () async -> Bool)? = nil,
+        onStorageIOError: (@Sendable (any Error) async -> Void)? = nil
+    ) {
         self.db = db
         self.storage = storage
+        self.overflowSpool = overflowSpool
+        self.shouldSpoolLocally = shouldSpoolLocally
+        self.onStorageIOError = onStorageIOError
     }
 
     /// Reentrancy-safe barrier. Capture/audio producers are stopped before this
@@ -203,14 +215,21 @@ actor IngestService {
         guard writeBarrier.beginWrite() else {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
-        defer { writeBarrier.finishWrite() }
+        var barrierActive = true
+        defer { if barrierActive { writeBarrier.finishWrite() } }
+        if let shouldSpoolLocally, await shouldSpoolLocally(), let overflowSpool {
+            _ = try await overflowSpool.spoolScreenCapture(
+                rec,
+                primaryMediaDirectory: storage.mediaDirectory
+            )
+            return 0
+        }
         // 1) We write the frame file BEFORE the transaction (if capture handed over bytes), the path — into the record.
         //    let (not var) — otherwise Swift 6 won't allow capturing it in the concurrent write closure.
-        let relativePath: String?
+        var relativePath: String?
         let bytes: Int?
         switch rec.image {
         case .heicData(let data):
-            relativePath = try storage.writeFrame(data, timestamp: rec.timestamp, displayIndex: 0)
             bytes = data.count
         case .fileWritten(let path):
             relativePath = path
@@ -224,6 +243,10 @@ actor IngestService {
         let blocks = rec.textBlocks
 
         do {
+            if case .heicData(let data) = rec.image {
+                relativePath = try storage.writeFrame(data, timestamp: rec.timestamp, displayIndex: 0)
+            }
+            let committedRelativePath = relativePath
             // Capture admission can close while the synchronous file write is
             // finishing. Do not enter the database transaction with a frame
             // whose owning capture cycle was revoked; the catch below removes
@@ -240,7 +263,7 @@ actor IngestService {
                 var cap = ScreenCaptureRow(
                     id: nil, ts: tsMs, appId: appId,
                     windowTitle: rec.windowTitle, browserUrl: rec.browserURL,
-                    monitorId: rec.monitorId, relativePath: relativePath,
+                    monitorId: rec.monitorId, relativePath: committedRelativePath,
                     width: rec.pixelWidth, height: rec.pixelHeight,
                     bytes: bytes, axQuality: rec.axQuality.rawValue,
                     usefulTextChars: tel.usefulTextChars, nodeCount: tel.nodeCount,
@@ -274,23 +297,77 @@ actor IngestService {
             if case .heicData = rec.image, let p = relativePath {
                 try? storage.deleteFile(relativePath: p)
             }
+            if ZBSEyeDatabase.isRecoverableIOError(error) {
+                if barrierActive {
+                    writeBarrier.finishWrite()
+                    barrierActive = false
+                }
+                if let onStorageIOError {
+                    Task { await onStorageIOError(error) }
+                }
+                if let overflowSpool {
+                    _ = try await overflowSpool.spoolScreenCapture(
+                        rec,
+                        primaryMediaDirectory: storage.mediaDirectory
+                    )
+                    return 0
+                }
+            }
             throw error
         }
     }
 
+    func shouldUseOverflowSpool() async -> Bool {
+        guard overflowSpool != nil, let shouldSpoolLocally else { return false }
+        return await shouldSpoolLocally()
+    }
+
+    func stagingAudioFileURL(relativePath: String) async -> URL? {
+        guard let overflowSpool else { return nil }
+        return await overflowSpool.audioDirectory.appendingPathComponent(".\(relativePath).tmp-\(UUID().uuidString)")
+    }
+
     @discardableResult
-    func ingest(_ rec: AudioCaptureRecord) async throws -> Int64 {
+    func ingest(_ rec: AudioCaptureRecord, sourceFileURL: URL? = nil) async throws -> Int64 {
         guard writeBarrier.beginWrite() else {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
-        defer { writeBarrier.finishWrite() }
+        var barrierActive = true
+        defer { if barrierActive { writeBarrier.finishWrite() } }
+        if let shouldSpoolLocally, await shouldSpoolLocally(), let overflowSpool {
+            _ = try await overflowSpool.spoolAudioCapture(
+                rec,
+                sourceFileURL: sourceFileURL ?? storage.url(forRelative: rec.relativePath)
+            )
+            return 0
+        }
         let tsMs = Int64(rec.timestamp.timeIntervalSince1970 * 1000)
         let bytes = rec.bytes ?? storage.fileSize(relativePath: rec.relativePath)
-        return try await db.pool.write { dbc -> Int64 in
-            var row = AudioCaptureRow(id: nil, ts: tsMs, relativePath: rec.relativePath,
-                                      durationSec: rec.durationSec, channel: rec.channel, bytes: bytes)
-            try row.insert(dbc)
-            return row.id!
+        do {
+            return try await db.pool.write { dbc -> Int64 in
+                var row = AudioCaptureRow(id: nil, ts: tsMs, relativePath: rec.relativePath,
+                                          durationSec: rec.durationSec, channel: rec.channel, bytes: bytes)
+                try row.insert(dbc)
+                return row.id!
+            }
+        } catch {
+            if ZBSEyeDatabase.isRecoverableIOError(error) {
+                if barrierActive {
+                    writeBarrier.finishWrite()
+                    barrierActive = false
+                }
+                if let onStorageIOError {
+                    Task { await onStorageIOError(error) }
+                }
+                if let overflowSpool {
+                    _ = try await overflowSpool.spoolAudioCapture(
+                        rec,
+                        sourceFileURL: sourceFileURL ?? storage.url(forRelative: rec.relativePath)
+                    )
+                    return 0
+                }
+            }
+            throw error
         }
     }
 
@@ -301,19 +378,38 @@ actor IngestService {
         guard writeBarrier.beginWrite() else {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
-        defer { writeBarrier.finishWrite() }
+        var barrierActive = true
+        defer { if barrierActive { writeBarrier.finishWrite() } }
+        guard rec.audioId > 0 else { return 0 }
+        if let shouldSpoolLocally, await shouldSpoolLocally() {
+            return 0
+        }
         // No vector here — enqueue for the background indexer (off the hot path). FTS stays instant; the
         // cross-lingual vector ('a ru query finds an en call') is filled by the indexer shortly after.
         let tsMs = Int64(rec.ts.timeIntervalSince1970 * 1000)
-        return try await db.pool.write { dbc -> Int64 in
-            var row = TranscriptionRow(
-                id: nil, audioId: rec.audioId, text: rec.text, language: rec.language,
-                speaker: rec.speaker, startOffset: rec.startOffset, endOffset: rec.endOffset, engine: rec.engine)
-            try row.insert(dbc)
-            let id = row.id!
-            try dbc.execute(sql: "INSERT OR IGNORE INTO embed_queue(row_id, kind, ts) VALUES (?, 1, ?)",
-                            arguments: [id, tsMs])
-            return id
+        do {
+            return try await db.pool.write { dbc -> Int64 in
+                var row = TranscriptionRow(
+                    id: nil, audioId: rec.audioId, text: rec.text, language: rec.language,
+                    speaker: rec.speaker, startOffset: rec.startOffset, endOffset: rec.endOffset, engine: rec.engine)
+                try row.insert(dbc)
+                let id = row.id!
+                try dbc.execute(sql: "INSERT OR IGNORE INTO embed_queue(row_id, kind, ts) VALUES (?, 1, ?)",
+                                arguments: [id, tsMs])
+                return id
+            }
+        } catch {
+            if ZBSEyeDatabase.isRecoverableIOError(error) {
+                if barrierActive {
+                    writeBarrier.finishWrite()
+                    barrierActive = false
+                }
+                if let onStorageIOError {
+                    Task { await onStorageIOError(error) }
+                }
+                return 0
+            }
+            throw error
         }
     }
 

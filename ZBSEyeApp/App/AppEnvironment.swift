@@ -97,6 +97,7 @@ final class AppEnvironment {
     let rewards = RewardsStore()   // cosmetic rewards (theme/icon/menu-bar) — independent of the DB
     let workspace = WorkspaceStore()
     private(set) var captureHealth = CaptureHealthReducer(nowMs: 0).snapshot
+    private(set) var storageResilience = StorageResilienceSnapshot.online
     private(set) var automaticCallBanner: AutomaticCallBannerState? {
         didSet { automaticCallBannerDidChange(from: oldValue) }
     }
@@ -292,6 +293,22 @@ final class AppEnvironment {
     /// while the GUI has live writers. Kernel ownership survives stale files
     /// and is released automatically if the app crashes.
     @ObservationIgnored private var dataRootProcessLock: StorageRelocationProcessLock?
+    @ObservationIgnored private var storageResilienceReducer = StorageResilienceReducer()
+    @ObservationIgnored private var configuredDataRootURL: URL?
+    @ObservationIgnored private var overflowSpool: OverflowSpoolStore?
+    @ObservationIgnored private let overflowDrainer = OverflowSpoolDrainer()
+    @ObservationIgnored private var activeOverflowCallSession: OverflowCallSession?
+    @ObservationIgnored private var activeOverflowCallSinkLease: CallAudioFrameAdmissionLease?
+    @ObservationIgnored private var storageVolumeObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private var storageReconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var storageDrainTask: Task<Void, Never>?
+    @ObservationIgnored private var storageOutageNotified = false
+    @ObservationIgnored private var storageDisconnectInProgress = false
+    @ObservationIgnored private var storageReconnectAttemptInProgress = false
+    @ObservationIgnored private var workersSuspendedForStorageOutage = false
+    @ObservationIgnored private var vectorBackfill: VectorBackfill?
+    @ObservationIgnored private var preBootstrapWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var preBootstrapMountObserver: NSObjectProtocol?
     private let bootstrapGate = AppBootstrapGate()
     private(set) var achievements: AchievementStore?
 
@@ -597,6 +614,9 @@ final class AppEnvironment {
     }
 
     func repairCapture() async {
+        if storageResilience.isDegraded {
+            await reconnectStorageNow()
+        }
         guard !captureRepairInProgress else { return }
         captureRepairInProgress = true
         defer { captureRepairInProgress = false }
@@ -720,15 +740,35 @@ final class AppEnvironment {
         // ANTI-SPLIT-BRAIN: if the data was moved to a volume that's currently unavailable — DON'T start
         // on legacy "from scratch" (otherwise empty history + a split of new frames). Ask to connect and restart.
         if let missing = StorageLocation.unavailableConfiguredPath() {
-            self.dataError = "Data folder unavailable: \(missing). Connect the disk/volume and restart ZBS Eye — "
-                + "recording is off so the \"eternal memory\" isn't split in two."
-            ZBSEyeHTTPServer.log("data_root_unavailable: bootstrap aborted (anti-split-brain)")
+            self.dataError = "Data folder unavailable: \(missing). Connect the disk/volume and ZBS Eye will "
+                + "reconnect automatically — recording is paused so memory isn't split in two."
+            self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: missing)
+            self.storageResilience = self.storageResilienceReducer.reduce(
+                .reconnectFailed(canSpoolLocally: false, error: "Data folder unavailable: \(missing)"),
+                at: Self.epochMs()
+            )
+            installPreBootstrapMountWatcher()
+            ZBSEyeHTTPServer.log("data_root_unavailable: bootstrap deferred (anti-split-brain)")
             return
         }
+        preBootstrapWatchTask?.cancel()
+        preBootstrapWatchTask = nil
+        if let observer = preBootstrapMountObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            preBootstrapMountObserver = nil
+        }
+        self.dataError = nil
         do {
             let resolvedDataRoot = try StorageLocation.requireAvailableDataRoot()
                 .resolvingSymlinksInPath()
                 .standardizedFileURL
+            self.configuredDataRootURL = resolvedDataRoot
+            self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: resolvedDataRoot.path)
+            self.storageResilience = self.storageResilienceReducer.snapshot
+            let overflowSpool = try OverflowSpoolStore(
+                rootURL: StorageLocation.overflowSpoolDirectory(forTargetRoot: resolvedDataRoot)
+            )
+            self.overflowSpool = overflowSpool
             self.dataRootProcessLock = try StorageRelocationProcessLock(
                 dataRoot: resolvedDataRoot
             )
@@ -852,6 +892,15 @@ final class AppEnvironment {
                 }
                 self.cancelBuiltInModelRecovery()
                 let reconciliation = self.cancelBuiltInModelReconciliation()
+                self.storageReconnectTask?.cancel()
+                self.storageReconnectTask = nil
+                if let drainTask = self.storageDrainTask {
+                    drainTask.cancel()
+                    await Self.withTimeout(seconds: 5) {
+                        await drainTask.value
+                    }
+                    self.storageDrainTask = nil
+                }
                 await self.callTranscriptWorker?.suspendAndDrain()
                 await self.speakerDiarizationWorker?.suspendAndDrain()
                 await self.whisperModelStore?.suspendAndDrain()
@@ -936,7 +985,9 @@ final class AppEnvironment {
                 if let owner = self.processProviderRuntimeOwner {
                     _ = await owner.shutdown(timeout: .seconds(5))
                 }
-                if self.backupSettings.enabled, BackupManager.iCloudAvailable() {
+                if self.storageResilience.isOnline,
+                   self.backupSettings.enabled,
+                   BackupManager.iCloudAvailable() {
                     let keep = self.backupSettings.keepN
                     await Self.withTimeout(seconds: 30) {
                         _ = try? await backupManager.makeBackup(keepN: keep)
@@ -948,7 +999,20 @@ final class AppEnvironment {
             ZBSEyeHTTPServer.log("bootstrap: db ok")
             self.database = db
             // Ingest does NOT embed anymore (that kept the e5 model resident 24/7 and burned CPU per capture).
-            let ingestService = IngestService(db: db, storage: storage)
+            let ingestService = IngestService(
+                db: db,
+                storage: storage,
+                overflowSpool: overflowSpool,
+                shouldSpoolLocally: { [weak self] in
+                    await MainActor.run {
+                        guard let self else { return false }
+                        return self.storageResilience.shouldSpoolNewWritesLocally
+                    }
+                },
+                onStorageIOError: { [weak self] error in
+                    await self?.handleStorageDisconnect(reason: String(describing: error))
+                }
+            )
             self.ingest = ingestService
             let callRepository = CallRepository(database: db)
             self.callRepository = callRepository
@@ -1051,7 +1115,14 @@ final class AppEnvironment {
             // separate one so an index batch never blocks a search-query embed). Started delayed @ .utility so the
             // 449MB model load stays off the launch path.
             let indexerEmbedder = EmbeddingService()
-            let backfill = VectorBackfill(db: db, embedder: indexerEmbedder)
+            let backfill = VectorBackfill(
+                db: db,
+                embedder: indexerEmbedder,
+                onStorageIOError: { [weak self] error in
+                    await self?.handleStorageDisconnect(reason: String(describing: error))
+                }
+            )
+            self.vectorBackfill = backfill
             let computeCoordinator = AIComputeCoordinator(
                 vectorBackfill: AIComputeVectorBackfillHooks(
                     suspendAndDrain: { await backfill.suspendAndDrain() },
@@ -1598,6 +1669,35 @@ final class AppEnvironment {
                 )
             }
             calls.attach(callCoordinator)
+            calls.isStorageSpoolingLocally = { [weak self] in
+                guard let self else { return false }
+                return self.storageResilience.shouldSpoolNewWritesLocally
+            }
+            calls.ensureStorageReadyBeforeCall = { [weak self] in
+                await self?.reconnectStorageNow()
+            }
+            calls.startOverflowCall = { [weak self, weak audioCoordinator, weak coordinator]
+                requested, mode, idempotencyKey, ownerBundleID in
+                guard let self, let audioCoordinator else {
+                    throw CallCoordinatorError.noAvailableSource
+                }
+                return try await self.startDetachedOverflowCall(
+                    requested: requested,
+                    mode: mode,
+                    idempotencyKey: idempotencyKey,
+                    ownerBundleID: ownerBundleID,
+                    audioCoordinator: audioCoordinator,
+                    captureCoordinator: coordinator
+                )
+            }
+            calls.endOverflowCall = { [weak self, weak audioCoordinator, weak coordinator] disposition in
+                guard let self else { return .idle }
+                return try await self.endDetachedOverflowCall(
+                    disposition: disposition,
+                    audioCoordinator: audioCoordinator,
+                    captureCoordinator: coordinator
+                )
+            }
             if let helperSession,
                let resumed = try await callRepository.activeCallResumeState(
                 id: helperSession.callID
@@ -1886,6 +1986,9 @@ final class AppEnvironment {
                 captureStatus: {
                     await MainActor.run { captureHealthController.snapshot }
                 },
+                storageStatus: { [weak self] in
+                    await MainActor.run { self?.storageResilience ?? .online }
+                },
                 toggleCapture: { enable in
                     await MainActor.run {
                         if let enable, enable == rec.isCapturing { return rec.isCapturing }
@@ -1988,6 +2091,8 @@ final class AppEnvironment {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(6 * 3600))
                     guard !Task.isCancelled else { break }
+                    let isStorageOnline = await MainActor.run { self?.storageResilience.isOnline ?? false }
+                    guard isStorageOnline else { continue }
                     let cfg = await MainActor.run { () -> (Bool, Int) in
                         (self?.backupSettings.enabled ?? false, self?.backupSettings.keepN ?? 7)
                     }
@@ -2002,6 +2107,22 @@ final class AppEnvironment {
             self.dataError = String(describing: error)
             Log.app.error("bootstrap_failed")
             ZBSEyeHTTPServer.log("bootstrap_failed")
+        }
+
+        if let resolvedRoot = configuredDataRootURL {
+            installStorageVolumeObservers(for: resolvedRoot)
+            await overflowSpool?.finalizeCrashedCalls(nowMs: Self.epochMs())
+            if let counts = await overflowSpool?.counts(), counts.total > 0 {
+                storageResilience = storageResilienceReducer.reduce(
+                    .primaryReconnected(
+                        pendingFrames: counts.frames,
+                        pendingAudio: counts.audio,
+                        pendingCalls: counts.calls
+                    ),
+                    at: Self.epochMs()
+                )
+                scheduleOverflowDrain()
+            }
         }
 
         // Permission polling (the user grants them in System Settings — the UI and autostart pick it up themselves).
@@ -2329,10 +2450,74 @@ final class AppEnvironment {
     }
 
     private func evaluateDiskPressure() async {
+        if !storageResilience.primaryAcceptsDirectWrites {
+            guard let overflowSpool else { return }
+            let internalAvailable = await overflowSpool.availableInternalBytes()
+            if let internalAvailable,
+               internalAvailable < OverflowSpoolStore.defaultCriticalFloorBytes {
+                if storageResilience.phase != .storageUnavailable {
+                    storageResilience = storageResilienceReducer.reduce(
+                        .reconnectFailed(
+                            canSpoolLocally: false,
+                            error: OverflowSpoolError.internalDiskFull.localizedDescription
+                        ),
+                        at: Self.epochMs()
+                    )
+                }
+            } else if storageResilience.phase == .storageUnavailable,
+                      await overflowSpool.canAcceptWrites() {
+                storageResilience = storageResilienceReducer.reduce(
+                    .internalSpoolSpaceRecovered,
+                    at: Self.epochMs()
+                )
+                await meetingDetector?.automaticCallAdmissionDidChange()
+            }
+            switch lowDiskGuard.evaluate(availableBytes: internalAvailable) {
+            case .none:
+                return
+            case .pauseCapture:
+                audio?.closeCallFrameAdmission()
+                calls.automaticStartAdmissionChanged(isClosed: true)
+                captureHealthController?.setSuspension(.lowDisk, nowMs: Self.epochMs())
+                await drainCaptureCoveragePersistence()
+                await callTranscriptWorker?.suspendAndDrain()
+                await speakerDiarizationWorker?.suspendAndDrain()
+                await calls.endAndWait(reason: .lowDisk)
+                let drain = await recording.pauseForLowDiskAndDrain(
+                    systemCaptureTimeout: .seconds(5)
+                )
+                lowDiskDrainConfirmed = LowDiskDrainGate.isConfirmedStopped(drain)
+            case .resumeCapture:
+                calls.automaticStartAdmissionChanged(isClosed: false)
+                if !lowDiskDrainConfirmed {
+                    let retry = await recording.pauseForLowDiskAndDrain(
+                        systemCaptureTimeout: .seconds(5)
+                    )
+                    lowDiskDrainConfirmed = LowDiskDrainGate.isConfirmedStopped(retry)
+                }
+                guard lowDiskDrainConfirmed else {
+                    lowDiskGuard.holdPaused()
+                    return
+                }
+                if let fingerprint = lowDiskSuspendedDetectorFingerprint {
+                    callDetectionPolicy.reject(fingerprint: fingerprint)
+                    await meetingDetector?.releaseSession(fingerprint: fingerprint)
+                    lowDiskSuspendedDetectorFingerprint = nil
+                }
+                captureHealthController?.setSuspension(nil, nowMs: Self.epochMs())
+                recording.resumeAfterLowDisk()
+                await meetingDetector?.automaticCallAdmissionDidChange()
+            }
+            return
+        }
         guard let storage else { return }
         let available = await Task.detached(priority: .utility) {
             storage.availableCapacityForImportantUsage()
         }.value
+        if available == nil, StorageLocation.unavailableConfiguredPath() != nil {
+            await handleStorageDisconnect(reason: "Configured storage volume unavailable")
+            return
+        }
         switch lowDiskGuard.evaluate(availableBytes: available) {
         case .none:
             return
@@ -2627,15 +2812,24 @@ final class AppEnvironment {
                 return
             case .failed:
                 audioSettings.meetingActive = false
-                // A real capture failure (sources off or coordinator failure) is suppressed until
-                // disappearance so the detector does not spin on the same surface.
                 callDetectionPolicy.reject(fingerprint: fingerprint)
-                await meetingDetector?.suppressSession(fingerprint: fingerprint)
+                if storageResilience.isDegraded {
+                    // Storage is reconnecting or buffering: never suppress the surface permanently
+                    // for the rest of the call; let storage recovery re-arm it, and alert the user.
+                    await meetingDetector?.releaseSession(fingerprint: fingerprint)
+                    postStorageAlertNotification(
+                        identifier: "zbseye.call.start_failed.\(Int(Date().timeIntervalSince1970))",
+                        title: "ZBS Eye: Call recording did not start",
+                        body: "Storage is currently offline and local call buffering could not start."
+                    )
+                } else {
+                    await meetingDetector?.suppressSession(fingerprint: fingerprint)
+                }
                 if automaticCallFingerprint == fingerprint {
                     automaticCallFingerprint = nil
                 }
                 Log.meetingDetection.error(
-                    "automatic_call_start_failed suppressed_until_idle=true"
+                    "automatic_call_start_failed suppressed_until_idle=\(!self.storageResilience.isDegraded)"
                 )
                 return
             case let .started(snapshot):
@@ -2824,7 +3018,19 @@ final class AppEnvironment {
         // `LowDiskGuard.state` owns the whole hysteresis interval and flips to `.paused` before
         // the first drain await. The live nullable volume query closes the smaller window before
         // the periodic guard observes an unplugged/unreadable external volume.
-        AutomaticCallDiskAdmissionPolicy.isClosed(
+        if !storageResilience.primaryAcceptsDirectWrites {
+            guard storageResilience.canRecordLocally else { return true }
+            let internalAvailable = (try? StorageLocation.legacyRoot()
+                .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                .volumeAvailableCapacityForImportantUsage)
+                .flatMap { $0 >= 0 ? Int64($0) : nil }
+            return AutomaticCallDiskAdmissionPolicy.isClosed(
+                guardState: lowDiskGuard.state,
+                recordingLowDiskPaused: recording.lowDiskPaused,
+                availableBytes: internalAvailable
+            )
+        }
+        return AutomaticCallDiskAdmissionPolicy.isClosed(
             guardState: lowDiskGuard.state,
             recordingLowDiskPaused: recording.lowDiskPaused,
             availableBytes: storage?.availableCapacityForImportantUsage()
@@ -3776,5 +3982,520 @@ final class AppEnvironment {
         let cleaned = first.trimmingCharacters(in: .punctuationCharacters)
         guard cleaned.count >= 2, !blocked.contains(cleaned.lowercased()) else { return nil }
         return cleaned
+    }
+
+    // MARK: - Storage Resilience & Overflow Spool
+
+    private func installPreBootstrapMountWatcher() {
+        let center = NSWorkspace.shared.notificationCenter
+        if let preBootstrapMountObserver {
+            center.removeObserver(preBootstrapMountObserver)
+        }
+        preBootstrapMountObserver = center.addObserver(
+            forName: NSWorkspace.didMountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.retryBootstrapIfVolumeReturned()
+            }
+        }
+        preBootstrapWatchTask?.cancel()
+        preBootstrapWatchTask = Task { @MainActor [weak self] in
+            var attempt = 1
+            while !Task.isCancelled {
+                guard let self, self.db == nil else { return }
+                let delayMs = StorageReconnectBackoffPolicy.delayMs(forAttempt: attempt)
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, self.db == nil else { return }
+                if await self.retryBootstrapIfVolumeReturned() {
+                    return
+                }
+                attempt += 1
+            }
+        }
+    }
+
+    @discardableResult
+    private func retryBootstrapIfVolumeReturned() async -> Bool {
+        guard db == nil, StorageLocation.unavailableConfiguredPath() == nil else { return false }
+        await bootstrapOnce()
+        return db != nil
+    }
+
+    private func installStorageVolumeObservers(for dataRoot: URL) {
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in storageVolumeObservers {
+            center.removeObserver(observer)
+        }
+        let willUnmount = center.addObserver(
+            forName: NSWorkspace.willUnmountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let volumeURL = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            Task { @MainActor [weak self] in
+                guard let self, self.matchesConfiguredVolume(volumeURL, dataRoot: dataRoot) else { return }
+                await self.handleStorageDisconnect(reason: "Storage volume unmounting")
+            }
+        }
+        let didUnmount = center.addObserver(
+            forName: NSWorkspace.didUnmountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let volumeURL = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            Task { @MainActor [weak self] in
+                guard let self, self.matchesConfiguredVolume(volumeURL, dataRoot: dataRoot) else { return }
+                await self.handleStorageDisconnect(reason: "Storage volume unmounted")
+            }
+        }
+        let didMount = center.addObserver(
+            forName: NSWorkspace.didMountNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.storageResilience.isDegraded else { return }
+                self.storageResilience = self.storageResilienceReducer.reduce(
+                    .volumeDidMount,
+                    at: Self.epochMs()
+                )
+                await self.reconnectStorageNow()
+            }
+        }
+        let didWake = center.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.storageResilience.isDegraded {
+                    self.storageResilience = self.storageResilienceReducer.reduce(
+                        .systemDidWake,
+                        at: Self.epochMs()
+                    )
+                    await self.reconnectStorageNow()
+                } else if StorageLocation.unavailableConfiguredPath() != nil {
+                    await self.handleStorageDisconnect(reason: "Storage volume absent after wake")
+                }
+            }
+        }
+        storageVolumeObservers = [willUnmount, didUnmount, didMount, didWake]
+    }
+
+    private func matchesConfiguredVolume(_ volumeURL: URL?, dataRoot: URL) -> Bool {
+        guard let volumeURL else {
+            return StorageLocation.unavailableConfiguredPath() != nil
+        }
+        let volPath = volumeURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let rootPath = dataRoot.resolvingSymlinksInPath().standardizedFileURL.path
+        let prefix = volPath.hasSuffix("/") ? volPath : volPath + "/"
+        return rootPath == volPath || rootPath.hasPrefix(prefix)
+    }
+
+    private func suspendWorkersForStorageOutage() async {
+        guard !workersSuspendedForStorageOutage else { return }
+        workersSuspendedForStorageOutage = true
+        await vectorBackfill?.suspendAndDrain(owner: .storageOutage)
+        await callTranscriptWorker?.suspendAndDrain()
+        await speakerDiarizationWorker?.suspendAndDrain()
+        _ = await browserHistoryImporter?.suspendAndDrainForRelocation()
+        await callAutomationDispatcher?.suspendAndDrainForRelocation()
+        _ = await retention?.suspendAndDrainForRelocation()
+        _ = await ingest?.suspendAndDrainForRelocation()
+        db?.closeCurrentPool()
+        dataRootProcessLock = nil
+        await ingest?.resumeAfterRelocation()
+    }
+
+    private func resumeWorkersAfterStorageReconnect() async {
+        guard workersSuspendedForStorageOutage else { return }
+        workersSuspendedForStorageOutage = false
+        await retention?.resumeAfterRelocation()
+        await browserHistoryImporter?.resumeAfterRelocation()
+        await callAutomationDispatcher?.resumeAfterRelocation()
+        await callTranscriptWorker?.resume()
+        await speakerDiarizationWorker?.resume()
+        await vectorBackfill?.resume(owner: .storageOutage)
+    }
+
+    func handleStorageDisconnect(reason: String) async {
+        guard !storageDisconnectInProgress,
+              !storageSettings.relocationInProgress,
+              db != nil else { return }
+        storageDisconnectInProgress = true
+        defer { storageDisconnectInProgress = false }
+
+        let nowMs = Self.epochMs()
+        if storageResilience.primaryAcceptsDirectWrites {
+            storageDrainTask?.cancel()
+            storageDrainTask = nil
+            storageResilience = storageResilienceReducer.reduce(
+                .recoverableIOError(message: reason),
+                at: nowMs
+            )
+            Log.app.error("storage_disconnected reason=\(reason, privacy: .public)")
+            ZBSEyeHTTPServer.log("storage_disconnected: \(reason)")
+            await suspendWorkersForStorageOutage()
+        } else {
+            storageResilience = storageResilienceReducer.reduce(
+                .recoverableIOError(message: reason),
+                at: nowMs
+            )
+        }
+        if storageReconnectTask == nil {
+            scheduleStorageReconnectLoop()
+        }
+    }
+
+    func reconnectStorageNow() async {
+        if db == nil {
+            _ = await retryBootstrapIfVolumeReturned()
+            return
+        }
+        storageReconnectTask?.cancel()
+        storageReconnectTask = nil
+        storageResilience = storageResilienceReducer.reduce(
+            .manualReconnectRequested,
+            at: Self.epochMs()
+        )
+        let ok = await attemptStorageReconnectOnce()
+        if !ok {
+            let canSpool = (await overflowSpool?.canAcceptWrites()) ?? false
+            storageResilience = storageResilienceReducer.reduce(
+                .reconnectFailed(
+                    canSpoolLocally: canSpool,
+                    error: storageResilience.lastError ?? "Configured storage volume unavailable"
+                ),
+                at: Self.epochMs()
+            )
+            scheduleStorageReconnectLoop()
+        }
+    }
+
+    private func scheduleStorageReconnectLoop() {
+        storageReconnectTask?.cancel()
+        storageReconnectTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.storageReconnectTask = nil }
+            while !Task.isCancelled {
+                let phase = self.storageResilience.phase
+                guard phase == .reconnecting
+                        || phase == .localSpoolActive
+                        || phase == .storageUnavailable else { return }
+                let nowMs = Self.epochMs()
+                let delayMs = max(0, (self.storageResilience.nextRetryAtMs ?? nowMs) - nowMs)
+                if delayMs > 0 {
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                }
+                guard !Task.isCancelled else { return }
+                if await self.attemptStorageReconnectOnce() {
+                    return
+                }
+                let canSpool = (await self.overflowSpool?.canAcceptWrites()) ?? false
+                let reason = StorageLocation.unavailableConfiguredPath() != nil
+                    ? "External storage volume is disconnected"
+                    : "Database handle requires reconnection"
+                self.storageResilience = self.storageResilienceReducer.reduce(
+                    .reconnectFailed(canSpoolLocally: canSpool, error: reason),
+                    at: Self.epochMs()
+                )
+                if !self.storageOutageNotified {
+                    self.storageOutageNotified = true
+                    self.postStorageAlertNotification(
+                        identifier: "zbseye.storage.outage",
+                        title: canSpool
+                            ? "ZBS Eye: External disk offline — buffering locally"
+                            : "ZBS Eye: Storage offline — recording paused",
+                        body: canSpool
+                            ? "New captures are being buffered safely on the internal disk and will move back automatically when the volume returns."
+                            : "Reconnect your storage volume or free space on the internal disk to resume recording."
+                    )
+                }
+            }
+        }
+    }
+
+    private func attemptStorageReconnectOnce() async -> Bool {
+        guard !storageReconnectAttemptInProgress,
+              let db,
+              let targetRoot = configuredDataRootURL else { return false }
+        storageReconnectAttemptInProgress = true
+        defer { storageReconnectAttemptInProgress = false }
+
+        guard StorageLocation.unavailableConfiguredPath() == nil,
+              let resolved = try? StorageLocation.requireAvailableDataRoot()
+                .resolvingSymlinksInPath()
+                .standardizedFileURL,
+              resolved == targetRoot else {
+            return false
+        }
+        do {
+            if dataRootProcessLock == nil {
+                dataRootProcessLock = try StorageRelocationProcessLock(dataRoot: targetRoot)
+            }
+            try db.reopen()
+        } catch {
+            Log.app.error("storage_reconnect_failed: \(String(describing: error), privacy: .public)")
+            return false
+        }
+
+        let counts = (await overflowSpool?.counts())
+            ?? OverflowSpoolCounts(frames: 0, audio: 0, calls: 0)
+        storageOutageNotified = false
+        storageResilience = storageResilienceReducer.reduce(
+            .primaryReconnected(
+                pendingFrames: counts.frames,
+                pendingAudio: counts.audio,
+                pendingCalls: counts.calls
+            ),
+            at: Self.epochMs()
+        )
+        ZBSEyeHTTPServer.log("storage_reconnected pending_spool=\(counts.total)")
+        await meetingDetector?.automaticCallAdmissionDidChange()
+
+        if counts.total > 0 {
+            scheduleOverflowDrain()
+        } else {
+            await resumeWorkersAfterStorageReconnect()
+        }
+        return true
+    }
+
+    private func scheduleOverflowDrain() {
+        guard storageDrainTask == nil,
+              let overflowSpool,
+              let db,
+              let storage else { return }
+        storageDrainTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.storageDrainTask = nil }
+            var totalCommitted = 0
+            var totalAudioCommitted = 0
+            var totalCallsCommitted = 0
+            do {
+                while !Task.isCancelled && self.storageResilience.primaryAcceptsDirectWrites {
+                    let report = try await self.overflowDrainer.drain(
+                        spool: overflowSpool,
+                        db: db,
+                        storage: storage,
+                        onProgress: { [weak self] counts in
+                            await MainActor.run {
+                                guard let self else { return }
+                                self.storageResilience = self.storageResilienceReducer.reduce(
+                                    .spoolCountsUpdated(
+                                        frames: counts.frames,
+                                        audio: counts.audio,
+                                        calls: counts.calls
+                                    ),
+                                    at: Self.epochMs()
+                                )
+                            }
+                        }
+                    )
+                    totalCommitted += report.totalCommitted
+                    totalAudioCommitted += report.audioCommitted
+                    totalCallsCommitted += report.callsCommitted
+
+                    let remaining = await overflowSpool.counts()
+                    if remaining.total == 0 {
+                        self.storageResilience = self.storageResilienceReducer.reduce(
+                            .drainCompleted,
+                            at: Self.epochMs()
+                        )
+                        await self.resumeWorkersAfterStorageReconnect()
+                        break
+                    }
+                    self.storageResilience = self.storageResilienceReducer.reduce(
+                        .spoolCountsUpdated(
+                            frames: remaining.frames,
+                            audio: remaining.audio,
+                            calls: remaining.calls
+                        ),
+                        at: Self.epochMs()
+                    )
+                    if report.totalProcessed == 0 {
+                        break
+                    }
+                }
+                if totalAudioCommitted > 0 {
+                    Task { [weak self] in
+                        await self?.audio?.backfillUntranscribed(db: db, storage: storage)
+                    }
+                }
+                if totalCommitted > 0 || totalCallsCommitted > 0 {
+                    await self.callAutomationDispatcher?.kick()
+                    await self.callsLibrary?.reload()
+                    await self.progress?.refresh()
+                    await self.achievements?.refresh()
+                    self.postStorageAlertNotification(
+                        identifier: "zbseye.storage.drained",
+                        title: "ZBS Eye: Storage reconnected",
+                        body: "Moved \(totalCommitted) buffered items from internal disk to external storage.",
+                        timeSensitive: false
+                    )
+                }
+            } catch {
+                if ZBSEyeDatabase.isRecoverableIOError(error) {
+                    await self.handleStorageDisconnect(reason: String(describing: error))
+                } else {
+                    Log.app.error("overflow_spool_drain_failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+    }
+
+    private func startDetachedOverflowCall(
+        requested: CallSourceSelection,
+        mode: CallRecordingMode,
+        idempotencyKey: String,
+        ownerBundleID: String?,
+        audioCoordinator: AudioCoordinator,
+        captureCoordinator: CaptureCoordinator?
+    ) async throws -> CallCoordinatorSnapshot {
+        guard let overflowSpool, activeOverflowCallSession == nil else {
+            throw CallCoordinatorError.noAvailableSource
+        }
+        let startedAtMs = Self.epochMs()
+        let ownerAppName = ownerBundleID.flatMap {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
+        }
+        let session = try await OverflowCallSession(
+            spool: overflowSpool,
+            idempotencyKey: idempotencyKey,
+            startedAtMs: startedAtMs,
+            ownerBundleID: ownerBundleID,
+            ownerAppName: ownerAppName,
+            recordingMode: mode,
+            meRequested: requested.me,
+            systemRequested: requested.system
+        )
+        guard let sinkLease = audioCoordinator.installCallFrameSink({ frame in
+            await session.consume(frame)
+        }) else {
+            _ = try? await session.finish(
+                endedAtMs: Self.epochMs(),
+                stopReason: "sink_rejected",
+                interrupted: true
+            )
+            throw CallCoordinatorError.noAvailableSource
+        }
+        let permitted = CallSourceSelection(
+            me: requested.me && permissions.snapshot.microphone == .granted,
+            system: requested.system
+        )
+        guard !permitted.isEmpty,
+              audioCoordinator.admitCallFrameSink(sinkLease) else {
+            _ = audioCoordinator.installCallFrameSink(nil)
+            _ = try? await session.finish(
+                endedAtMs: Self.epochMs(),
+                stopReason: "admission_closed",
+                interrupted: true
+            )
+            throw CallCoordinatorError.noAvailableSource
+        }
+        captureCoordinator?.enterCallAudioPriority()
+        let actual = await audioCoordinator.beginExplicitCall(permitted, sinkLease: sinkLease)
+        guard !actual.isEmpty else {
+            _ = audioCoordinator.installCallFrameSink(nil)
+            await audioCoordinator.endExplicitCall()
+            await captureCoordinator?.exitCallAudioPriority()
+            _ = try? await session.finish(
+                endedAtMs: Self.epochMs(),
+                stopReason: "no_available_source",
+                interrupted: true
+            )
+            throw CallCoordinatorError.noAvailableSource
+        }
+        activeOverflowCallSession = session
+        activeOverflowCallSinkLease = sinkLease
+        return CallCoordinatorSnapshot(
+            phase: .recording,
+            callID: -1,
+            me: actual.me ? .recording : (requested.me ? .unavailable : .disabled),
+            system: actual.system ? .recording : (requested.system ? .unavailable : .disabled),
+            bookmarkCount: 0,
+            stopReason: nil,
+            recordingMode: mode,
+            video: .disabled
+        )
+    }
+
+    private func endDetachedOverflowCall(
+        disposition: SealedCallEndDisposition,
+        audioCoordinator: AudioCoordinator?,
+        captureCoordinator: CaptureCoordinator?
+    ) async throws -> CallCoordinatorSnapshot {
+        let session = activeOverflowCallSession
+        activeOverflowCallSession = nil
+        activeOverflowCallSinkLease = nil
+        _ = audioCoordinator?.installCallFrameSink(nil)
+        await audioCoordinator?.endExplicitCall()
+        await captureCoordinator?.exitCallAudioPriority()
+        recording.syncAudio()
+        guard let session else { return .idle }
+
+        if case .rejectAutomatic = disposition {
+            let uuid = session.spoolCallUUID
+            _ = try? await session.finish(
+                endedAtMs: Self.epochMs(),
+                stopReason: "automatic_rejected",
+                interrupted: true
+            )
+            if let dir = try? await overflowSpool?.callDirectory(for: uuid) {
+                await overflowSpool?.removeCallDirectory(dir)
+            }
+            return .idle
+        }
+
+        let stopReason = disposition.stopReason
+        _ = try await session.finish(
+            endedAtMs: Self.epochMs(),
+            stopReason: stopReason.persistenceCode,
+            interrupted: false
+        )
+        if let counts = await overflowSpool?.counts() {
+            storageResilience = storageResilienceReducer.reduce(
+                .spoolCountsUpdated(
+                    frames: counts.frames,
+                    audio: counts.audio,
+                    calls: counts.calls
+                ),
+                at: Self.epochMs()
+            )
+        }
+        if storageResilience.primaryAcceptsDirectWrites {
+            scheduleOverflowDrain()
+        }
+        return CallCoordinatorSnapshot(
+            phase: .pendingTranscription,
+            callID: -1,
+            me: .recording,
+            system: .recording,
+            bookmarkCount: 0,
+            stopReason: stopReason,
+            recordingMode: .audio,
+            video: .disabled
+        )
+    }
+
+    private func postStorageAlertNotification(
+        identifier: String,
+        title: String,
+        body: String,
+        timeSensitive: Bool = true
+    ) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        if timeSensitive {
+            content.interruptionLevel = .timeSensitive
+            content.sound = .default
+        }
+        UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        )
     }
 }

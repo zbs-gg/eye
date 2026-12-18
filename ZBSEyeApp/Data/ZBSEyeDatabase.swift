@@ -1,9 +1,11 @@
 import Foundation
+import os
 import GRDB
 import CSqliteVec
 
-/// Owner of the DatabasePool + migrations. Sendable (only `let pool`). Writes/reads go through the pool
-/// (it's thread-safe). FTS5 external-content + triggers — WITHOUT the old version's Cartesian bug.
+/// Owner of the DatabasePool + migrations. Sendable via lock-guarded pool swap so a volume
+/// unmount/vnode revocation can close and reopen the pool without rebuilding the app graph.
+/// FTS5 external-content + triggers — WITHOUT the old version's Cartesian bug.
 final class ZBSEyeDatabase: Sendable {
     enum Access: Sendable, Equatable {
         case readWrite
@@ -13,9 +15,34 @@ final class ZBSEyeDatabase: Sendable {
     enum OpenError: Error, Equatable {
         case readOnlyMigrationsForbidden
         case readOnlyDatabaseMissing(String)
+        case parentDirectoryMissing(String)
+        case databaseFileMissingOnReopen(String)
+        case integrityCheckFailed(String)
     }
 
-    let pool: DatabasePool
+    private struct PoolState: @unchecked Sendable {
+        var pool: DatabasePool
+        var generation: Int64
+        var isClosed: Bool
+    }
+
+    let path: String
+    let access: Access
+    private let runMigrations: Bool
+    private let poolState: OSAllocatedUnfairLock<PoolState>
+    private let reopenLock = NSLock()
+
+    var pool: DatabasePool {
+        poolState.withLock { $0.pool }
+    }
+
+    var poolGeneration: Int64 {
+        poolState.withLock { $0.generation }
+    }
+
+    var isPoolClosed: Bool {
+        poolState.withLock { $0.isClosed }
+    }
 
     /// Embedding dimensionality (multilingual-e5-small = 384). Fixed in the vec0 DDL.
     static let embeddingDim = 384
@@ -33,6 +60,23 @@ final class ZBSEyeDatabase: Sendable {
                 throw OpenError.readOnlyDatabaseMissing(path)
             }
         }
+        self.path = path
+        self.access = access
+        self.runMigrations = runMigrations
+        let initialPool = try DatabasePool(
+            path: path,
+            configuration: Self.makeConfiguration(path: path, access: access)
+        )
+        self.poolState = OSAllocatedUnfairLock(
+            initialState: PoolState(pool: initialPool, generation: 0, isClosed: false)
+        )
+        if runMigrations {
+            try Self.migrator.migrate(initialPool)
+            Self.warnIfNewerSchema(initialPool)
+        }
+    }
+
+    private static func makeConfiguration(path: String, access: Access) -> Configuration {
         // mmap+WAL are especially prone to DB corruption on EXTERNAL/network volumes (our relocate to SSD!) — SQLite
         // docs warn about this directly, screenpipe disabled mmap as its top corruption fix. "Forever memory" =
         // integrity > speed. On internal APFS we keep a moderate mmap; on external/unknown — 0.
@@ -77,11 +121,122 @@ final class ZBSEyeDatabase: Sendable {
                 }
             }
         }
-        pool = try DatabasePool(path: path, configuration: config)
-        if runMigrations {
-            try Self.migrator.migrate(pool)
-            Self.warnIfNewerSchema(pool)
+        return config
+    }
+
+    func closeCurrentPool() {
+        reopenLock.lock()
+        defer { reopenLock.unlock() }
+        let current = poolState.withLock { state -> DatabasePool? in
+            guard !state.isClosed else { return nil }
+            state.isClosed = true
+            return state.pool
         }
+        try? current?.close()
+    }
+
+    @discardableResult
+    func reopen(ifGenerationIs expectedGeneration: Int64? = nil) throws -> Int64 {
+        reopenLock.lock()
+        defer { reopenLock.unlock() }
+
+        if let expectedGeneration {
+            let current = poolState.withLock { ($0.generation, $0.isClosed) }
+            if current.0 != expectedGeneration && !current.1 {
+                return current.0
+            }
+        }
+
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDir),
+              isDir.boolValue else {
+            throw OpenError.parentDirectoryMissing(parent.path)
+        }
+        guard FileManager.default.fileExists(atPath: path) else {
+            if access == .readOnly {
+                throw OpenError.readOnlyDatabaseMissing(path)
+            }
+            throw OpenError.databaseFileMissingOnReopen(path)
+        }
+
+        let nextPool = try DatabasePool(
+            path: path,
+            configuration: Self.makeConfiguration(path: path, access: access)
+        )
+        if access == .readOnly {
+            try nextPool.read { db in
+                _ = try Int.fetchOne(db, sql: "SELECT 1")
+            }
+        } else {
+            let quickCheck = try nextPool.read { db in
+                try String.fetchOne(db, sql: "PRAGMA quick_check(1)")
+            }
+            guard quickCheck == "ok" else {
+                try? nextPool.close()
+                throw OpenError.integrityCheckFailed(quickCheck ?? "nil")
+            }
+            if runMigrations {
+                try Self.migrator.migrate(nextPool)
+                Self.warnIfNewerSchema(nextPool)
+            }
+        }
+        let (previous, wasClosed, generation) = poolState.withLock { state -> (DatabasePool, Bool, Int64) in
+            let old = state.pool
+            let previouslyClosed = state.isClosed
+            state.pool = nextPool
+            state.generation &+= 1
+            state.isClosed = false
+            return (old, previouslyClosed, state.generation)
+        }
+        if previous !== nextPool && !wasClosed {
+            try? previous.close()
+        }
+        return generation
+    }
+
+    static func isRecoverableIOError(_ error: any Error) -> Bool {
+        if error is CancellationError { return false }
+        if let dbError = error as? DatabaseError {
+            let primary = dbError.resultCode.rawValue & 0xFF
+            if primary == ResultCode.SQLITE_IOERR.rawValue
+                || primary == ResultCode.SQLITE_CANTOPEN.rawValue
+                || primary == ResultCode.SQLITE_PROTOCOL.rawValue
+                || dbError.extendedResultCode == .SQLITE_READONLY_DBMOVED {
+                return true
+            }
+        }
+        if let posixError = error as? POSIXError {
+            switch posixError.code {
+            case .EIO, .EBADF, .ENOENT, .ENXIO, .ENODEV, .ESTALE:
+                return true
+            default:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSPOSIXErrorDomain {
+            switch Int32(nsError.code) {
+            case EIO, EBADF, ENOENT, ENXIO, ENODEV, ESTALE:
+                return true
+            default:
+                break
+            }
+        }
+        if nsError.domain == NSCocoaErrorDomain {
+            switch nsError.code {
+            case CocoaError.fileReadNoSuchFile.rawValue,
+                 CocoaError.fileNoSuchFile.rawValue,
+                 CocoaError.fileWriteVolumeReadOnly.rawValue:
+                return true
+            default:
+                break
+            }
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? any Error {
+            return isRecoverableIOError(underlying)
+        }
+        return false
     }
 
     /// Defensive downgrade guard: if the DB carries migration identifiers this binary doesn't know, it
@@ -101,6 +256,7 @@ final class ZBSEyeDatabase: Sendable {
             "v17_call_video",
             "v18_call_conversation",
             "v19_call_speaker_profiles",
+            "v20_overflow_spool_receipts",
         ]
     private static func warnIfNewerSchema(_ pool: DatabasePool) {
         let applied = (try? pool.read { db in
@@ -1140,6 +1296,15 @@ final class ZBSEyeDatabase: Sendable {
                     ON call_speaker_profiles(isSelf DESC, updatedAtMs DESC, displayName);
 
                 ALTER TABLE call_speaker_clusters ADD COLUMN embeddingBlob BLOB;
+                """)
+        }
+        m.registerMigration("v20_overflow_spool_receipts") { db in
+            try db.execute(sql: """
+                CREATE TABLE spool_ingest_receipts (
+                    idempotencyKey TEXT PRIMARY KEY,
+                    kind           TEXT NOT NULL CHECK (kind IN ('screen', 'audio', 'call')),
+                    committedAtMs  INTEGER NOT NULL
+                );
                 """)
         }
         return m

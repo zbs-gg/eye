@@ -24,6 +24,7 @@ actor ZBSEyeHTTPServer {
         let version: String
         let isCapturing: @Sendable () async -> Bool
         let captureStatus: @Sendable () async -> CaptureHealthSnapshot
+        let storageStatus: @Sendable () async -> StorageResilienceSnapshot
         let toggleCapture: @Sendable (Bool?) async -> Bool
         let repairCapture: @Sendable () async -> CaptureHealthSnapshot
         let mediaBytes: @Sendable () async -> Int64
@@ -124,6 +125,10 @@ actor ZBSEyeHTTPServer {
         await srv.appendRoute("GET /health") { [self] req in
             let cap = await deps.isCapturing()
             let capture = await deps.captureStatus()
+            let storage = await deps.storageStatus()
+            let healthy = storage.isOnline
+                && capture.aggregate != .repairRequired
+                && capture.aggregate != .permissionBlocked
             let challenge = Self.query(req)["challenge"]
             let proofToken = Self.query(req)["scope"] == "browser"
                 ? deps.browserToken
@@ -140,11 +145,13 @@ actor ZBSEyeHTTPServer {
             }
             return Self.json(
                 APIDTO.Health(
-                    status: "ok",
+                    status: healthy ? "ok" : "degraded",
                     version: deps.version,
-                    capturing: cap,
+                    capturing: cap && storage.canRecordLocally && capture.aggregate != .repairRequired,
                     proof: proof,
-                    captureState: capture.aggregate.rawValue
+                    captureState: capture.aggregate.rawValue,
+                    storageState: storage.phase.rawValue,
+                    spooledItems: storage.pendingSpoolTotal > 0 ? storage.pendingSpoolTotal : nil
                 )
             )
         }

@@ -29,6 +29,7 @@ enum AIComputeCoordinatorError: Error, Sendable, Equatable {
 enum VectorBackfillSuspensionOwner: Hashable, Sendable {
     case computeCoordinator
     case activeCall
+    case storageOutage
 }
 
 /// Set-based suspension ownership ledger so independent callers (`AIComputeCoordinator`

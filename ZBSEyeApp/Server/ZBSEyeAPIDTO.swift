@@ -8,8 +8,28 @@ enum APIDTO {
         let capturing: Bool
         let proof: String?
         let captureState: String?
+        let storageState: String?
+        let spooledItems: Int?
         // We don’t expose `port`: it’s already in the port file for our own use, and in the unauthenticated
         // /health it’s an extra information signal to an attacker (no need to scan). `capturing` is kept — MCP reads it.
+
+        init(
+            status: String,
+            version: String,
+            capturing: Bool,
+            proof: String?,
+            captureState: String?,
+            storageState: String? = nil,
+            spooledItems: Int? = nil
+        ) {
+            self.status = status
+            self.version = version
+            self.capturing = capturing
+            self.proof = proof
+            self.captureState = captureState
+            self.storageState = storageState
+            self.spooledItems = spooledItems
+        }
     }
     struct AppRef: Encodable { let bundleId: String?; let name: String? }
     struct Media: Encodable {
