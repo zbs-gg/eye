@@ -258,6 +258,7 @@ final class ZBSEyeDatabase: Sendable {
             "v19_call_speaker_profiles",
             "v20_overflow_spool_receipts",
             "v21_call_vocabulary_rules",
+            "v22_tighten_auto_screen_vocabulary",
         ]
     private static func warnIfNewerSchema(_ pool: DatabasePool) {
         let applied = (try? pool.read { db in
@@ -1330,6 +1331,12 @@ final class ZBSEyeDatabase: Sendable {
                     ON call_vocabulary_rules(callId, enabled);
                 CREATE INDEX idx_call_vocabulary_rules_global
                     ON call_vocabulary_rules(wrongPhrase, enabled, promotedGlobal);
+                """)
+        }
+        m.registerMigration("v22_tighten_auto_screen_vocabulary") { db in
+            try db.execute(sql: """
+                DELETE FROM call_vocabulary_rules
+                WHERE source = 'screen_phonetic' AND promotedGlobal = 0;
                 """)
         }
         return m

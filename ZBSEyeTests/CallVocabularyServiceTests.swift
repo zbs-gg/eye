@@ -183,10 +183,11 @@ final class CallVocabularyServiceTests: XCTestCase {
 
         // Verify live read-time projection through CallEvidenceQueryService turns
         let queryService = CallEvidenceQueryService(database: store.database)
-        let turnsPage = try await queryService.transcriptTurns(callID: callID, selector: .preferred, limit: 20, offset: 0)
-        let combinedText = turnsPage.turns.map { $0.text }.joined(separator: " ")
+        let turns = try await queryService.transcriptTurns(callID: callID, selector: .preferred, limit: 20, offset: 0)
+        let combinedText = turns.turns.map { $0.text }.joined(separator: " ")
         XCTAssertTrue(combinedText.contains("Sputnik AI"), combinedText)
         XCTAssertTrue(combinedText.contains("HyperFrames"), combinedText)
+        XCTAssertTrue(combinedText.contains("Tailscale"), combinedText)
 
         // Verify Per-Call isolation vs 2-call Global Quorum & 1-click Disable
         let secondCallID = try await seedReadyCall(
@@ -213,6 +214,28 @@ final class CallVocabularyServiceTests: XCTestCase {
         _ = try await service.setRuleEnabled(ruleID: ruleID, enabled: false)
         let afterDisable = try await queryService.transcriptTurns(callID: callID, selector: .preferred, limit: 20, offset: 0)
         XCTAssertTrue(afterDisable.turns[0].text.contains("хайперфреймс"), afterDisable.turns[0].text)
+    }
+
+    func testDogfoodRegressionNeverCorruptsRussianGreetingsCitiesNamesOrPrepositionBigrams() {
+        let noisyScreenObservations: [CallScreenObservation] = [
+            .init(captureID: 1, source: .authoritative, text: "Private Reading BETTER PRACTICE FAMILY"),
+            .init(captureID: 2, source: .authoritative, text: "Nikita Maxim Italy Company Products Stream"),
+            .init(captureID: 3, source: .authoritative, text: "Grok Bot Antigravity Gemini"),
+        ]
+        let inventory = CallScreenTermExtractor.extractInventory(from: noisyScreenObservations)
+        let canonicalSet = Set(inventory.map(\.canonical))
+        XCTAssertEqual(canonicalSet, ["Antigravity", "Gemini", "Grok", "Grok Bot"])
+
+        let segments = [
+            "Привет, Никита и Максим! Мы вчера были в Питере, смотрели рейтинг компании и продукт с тремя модулями.",
+            "Это Алый цвет практики, а не грох бота в гимини и антигравите.",
+        ]
+        let proposals = LocalScreenPhoneticMatcher.match(screenTerms: inventory, transcriptSegments: segments)
+        let map = Dictionary(uniqueKeysWithValues: proposals.map { ($0.wrongPhrase.lowercased(), $0.canonicalTerm) })
+        XCTAssertEqual(map["грох бота"], "Grok Bot")
+        XCTAssertEqual(map["гимини"], "Gemini")
+        XCTAssertEqual(map["антигравите"], "Antigravity")
+        XCTAssertEqual(proposals.count, 3, "Zero false positives allowed on ordinary Russian speech: got \(proposals)")
     }
 
     func testVocabularySafetyValidatorRejectsShortAndCommonWordsAndCascadesOnCallDelete() async throws {

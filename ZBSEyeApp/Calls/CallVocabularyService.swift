@@ -193,6 +193,23 @@ enum CallScreenTermExtractor {
         "page", "home", "dashboard", "notes", "summary", "review", "button", "menu",
     ]
 
+    /// Curated single-word AI / developer product brands that use plain `TitleCase` without internal
+    /// `CamelCase` (and are not ordinary Russian nouns like `кодекс` / `курсор` / `рендер`).
+    /// Arbitrary plain `TitleCase` or long `ALLCAPS` English words on screen (`Private`, `Reading`,
+    /// `Better`, `Practice`, `Family`, `Calendar`, `Company`, `Nikita`, `Maxim`, `Italy`, `Screenshot`)
+    /// are excluded so ordinary Russian speech (`Привет`, `Питере`, `рейтинг`, `практика`, `Никита`)
+    /// can NEVER false-match them.
+    private static let curatedSingleWordTechBrands: Set<String> = [
+        "antigravity", "gemini", "supabase", "tailscale", "cloudflare",
+        "obsidian", "vercel", "figma", "krisp", "anthropic", "perplexity",
+        "midjourney", "heygen", "elevenlabs", "langchain", "llamaindex",
+        "livekit", "ollama", "vllm", "qdrant", "milvus", "weaviate",
+        "pinecone", "fireworks", "groq", "grok", "mistral", "cohere",
+        "windsurf", "raycast", "ghostty", "alacritty", "orbstack",
+        "colima", "podman", "grafana", "prometheus", "sentry", "posthog",
+        "datadog", "turso", "planetscale", "netlify", "flyio",
+    ]
+
     private static let techSecondWordHeads: Set<String> = [
         "ai", "al", "code", "cloud", "studio", "pro", "max", "flash", "mini",
         "live", "eye", "lab", "labs", "os", "db", "ui", "cli", "sdk", "api",
@@ -405,17 +422,21 @@ enum CallScreenTermExtractor {
         if word.count >= 4, hasInternalUppercase(word) {
             return true
         }
-        // 2. Short ALL-CAPS tech acronym (MCP, RAG, SDK, API, LLM, SQL)
-        if word.count >= 3, word.count <= 8, word == word.uppercased(),
+        // 2. Short ALL-CAPS tech acronym (3..5 chars: MCP, RAG, SDK, API, LLM, SQL, CLI) — excludes
+        //    6+ letter uppercase English headings ("BETTER", "FAMILY", "PRACTICE") unless curated brand.
+        if word.count >= 3, word.count <= 5, word == word.uppercased(),
            word.allSatisfy({ $0.isLetter || $0.isNumber }) {
             return true
         }
-        // 3. TitleCase brand / proper noun >= 5 chars (Antigravity, Gemini, Supabase, Tailscale, Obsidian)
-        if word.count >= 5, isPlainTitleCaseWord(word) {
+        // 3. Curated non-ambiguous AI/dev brand in TitleCase or ALLCAPS (Antigravity, Gemini, Supabase, Tailscale)
+        if curatedSingleWordTechBrands.contains(lower),
+           (isPlainTitleCaseWord(word) || word == word.uppercased()) {
             return true
         }
         return false
     }
+
+    private static let isMeaningfulBigramHeadsOnly = true
 
     private static func isMeaningfulBigram(first: String, second: String) -> Bool {
         let low1 = first.lowercased()
@@ -426,14 +447,7 @@ enum CallScreenTermExtractor {
         let secondCapitalized = second.first?.isUppercase == true
         guard firstCapitalized && secondCapitalized else { return false }
 
-        if techSecondWordHeads.contains(low2) {
-            return true
-        }
-        if first == first.uppercased(), second == second.uppercased(),
-           first.count >= 3, second.count >= 2, (first.count + second.count) <= 18 {
-            return true
-        }
-        return false
+        return techSecondWordHeads.contains(low2)
     }
 
     private static func hasInternalUppercase(_ word: String) -> Bool {
@@ -461,8 +475,20 @@ enum CallScreenTermExtractor {
 enum LocalScreenPhoneticMatcher {
     private static let knownSubwordPronunciations: [String: [String]] = [
         "ai": ["аи", "ай", "эйай"],
+        "antigravity": ["антигравити", "антигравите"],
         "anti": ["анти"],
-        "gravity": ["гравити"],
+        "gravity": ["гравити", "гравите"],
+        "tailscale": ["тейлскейл", "тайлскейл", "тэйлскейл"],
+        "supabase": ["супабейз", "супабейс", "супабэйз"],
+        "cloudflare": ["клаудфлейр", "клаудфлэр"],
+        "elevenlabs": ["элевенлабс", "илевенлабс"],
+        "midjourney": ["миджорни", "мидджорни"],
+        "perplexity": ["перплексити", "перплексите"],
+        "anthropic": ["антропик"],
+        "heygen": ["хейджен", "хэйджен"],
+        "windsurf": ["виндсерф", "виндсёрф"],
+        "raycast": ["рейкаст", "рэйкаст"],
+        "orbstack": ["орбстак", "орбстэк"],
         "hyper": ["хайпер", "гипер"],
         "frames": ["фреймс", "фреймз"],
         "frame": ["фрейм"],
@@ -473,13 +499,15 @@ enum LocalScreenPhoneticMatcher {
         "claude": ["клод", "клауд"],
         "cloud": ["клауд"],
         "flare": ["флейр", "флэр"],
-        "tail": ["тейл", "тэйл"],
+        "tail": ["тейл", "тайл", "тэйл"],
         "scale": ["скейл", "скэйл"],
         "supa": ["супа"],
         "base": ["бейз", "бейс", "бэйз"],
         "you": ["ю"],
         "gile": ["гайл", "джайл"],
-        "gemini": ["гемини", "джемини"],
+        "gemini": ["гемини", "гимини", "джемини"],
+        "grok": ["грок", "грох"],
+        "groq": ["грок"],
         "sputnik": ["спутник"],
         "svoboda": ["свобода"],
         "deep": ["дип"],
@@ -557,13 +585,18 @@ enum LocalScreenPhoneticMatcher {
                 guard tokens.count >= n else { continue }
                 for start in 0...(tokens.count - n) {
                     let slice = tokens[start..<(start + n)]
-                    // At least one token must contain Cyrillic so we don't rewrite already-canonical Latin terms.
-                    guard slice.contains(where: containsCyrillic) else { continue }
+                    // At least one token must contain Cyrillic, every token must be >= 2 letters,
+                    // and no token may be a Russian function word / preposition ("с", "и", "это", "то").
+                    guard slice.contains(where: containsCyrillic),
+                          slice.allSatisfy({ $0.filter(\.isLetter).count >= 2 }),
+                          !slice.contains(where: { CallVocabularySafetyValidator.isFunctionWord($0.lowercased()) })
+                    else { continue }
                     let phrase = slice.joined(separator: " ")
                     let lowerPhrase = phrase.lowercased()
                     if proposalsByLowerWrong[lowerPhrase] != nil { continue }
 
-                    guard let matched = lookupCandidate(forPhraseTokens: Array(slice), in: skeletonMap) else {
+                    guard let matched = lookupCandidate(forPhraseTokens: Array(slice), in: skeletonMap),
+                          slice.count <= max(1, splitSubwords(matched.canonical).count) else {
                         continue
                     }
                     guard CallVocabularySafetyValidator.isValid(
@@ -706,19 +739,12 @@ enum LocalScreenPhoneticMatcher {
         return out
     }
 
+    /// Strict phonetic key preserving Russian consonant voicing (`б != п`, `в != ф`, `д != т`, `г != к`)
+    /// so ordinary Russian words (`Привет`, `Питере`, `рейтинг`) never collide with English words.
     static func russianPhoneticSkeleton(_ text: String) -> String {
         let foldedMap: [Character: Character?] = [
-            "о": "а", "а": "а",
-            "е": "и", "э": "и", "и": "и", "й": "и", "ы": "и",
-            "ё": "у", "у": "у", "ю": "у",
-            "я": "а",
-            "б": "п", "п": "п",
-            "в": "ф", "ф": "ф",
-            "г": "к", "к": "к", "х": "к",
-            "д": "т", "т": "т",
-            "ж": "ш", "ш": "ш", "щ": "ш",
-            "з": "с", "с": "с", "ц": "с",
-            "ч": "ч", "л": "л", "м": "м", "н": "н", "р": "р",
+            "э": "е", "ё": "е",
+            "й": "и",
             "ъ": nil, "ь": nil, "-": nil, " ": nil, ".": nil,
         ]
         var chars: [Character] = []
@@ -825,7 +851,12 @@ enum CallVocabularySafetyValidator {
             if isProtectedCommonWord(low) { return false }
         } else {
             guard totalLetters >= 6 else { return false }
+            // Every word in a multi-word replacement must have >= 2 letters (never eat "с", "и", "в", "к")
+            // and must not start or end with a Russian function word ("это Алый", "компании и", "продукт с").
+            guard words.allSatisfy({ $0.filter(\.isLetter).count >= 2 }) else { return false }
             guard words.contains(where: { $0.filter(\.isLetter).count >= 3 }) else { return false }
+            if let first = words.first?.lowercased(), russianFunctionWords.contains(first) { return false }
+            if let last = words.last?.lowercased(), russianFunctionWords.contains(last) { return false }
             if words.allSatisfy({ russianFunctionWords.contains($0.lowercased()) }) {
                 return false
             }
@@ -855,6 +886,10 @@ enum CallVocabularySafetyValidator {
         }
 
         return true
+    }
+
+    static func isFunctionWord(_ lowerWord: String) -> Bool {
+        russianFunctionWords.contains(lowerWord)
     }
 
     static func isProtectedCommonWord(_ lowerWord: String) -> Bool {
