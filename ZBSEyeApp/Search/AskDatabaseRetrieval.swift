@@ -247,6 +247,7 @@ actor AskDatabaseRetrieval: AskRetrievalProviding {
                 dbc,
                 sql: "SELECT displayName FROM call_speaker_profiles WHERE isSelf = 1 LIMIT 1"
             )
+            let customVocab = (try? CallVocabularyService.loadEffectiveVocabulary(forCallID: callID, db: dbc))?.map
             let duration = max(1, Double((call.endTs ?? revision.logicalEndMs) - call.startTs) / 1_000)
             let conversation = CallConversationSnapshot.make(
                 segments: segments,
@@ -254,7 +255,8 @@ actor AskDatabaseRetrieval: AskRetrievalProviding {
                 callStartMs: call.startTs,
                 duration: duration,
                 selection: selection,
-                selfDisplayName: selfName
+                selfDisplayName: selfName,
+                customExactVocabulary: customVocab
             )
             guard !conversation.turns.isEmpty else { return [] }
 
@@ -380,6 +382,7 @@ actor AskDatabaseRetrieval: AskRetrievalProviding {
             dbc,
             sql: "SELECT displayName FROM call_speaker_profiles WHERE isSelf = 1 LIMIT 1"
         )
+        let customVocab = (try? CallVocabularyService.loadEffectiveVocabulary(forCallID: callID, db: dbc))?.map
         let duration = max(1, Double((call.endTs ?? segments.last!.endMs) - call.startTs) / 1_000)
         let conversation = CallConversationSnapshot.make(
             segments: segments,
@@ -387,7 +390,8 @@ actor AskDatabaseRetrieval: AskRetrievalProviding {
             callStartMs: call.startTs,
             duration: duration,
             selection: selection,
-            selfDisplayName: selfName
+            selfDisplayName: selfName,
+            customExactVocabulary: customVocab
         )
         guard !conversation.turns.isEmpty else { return nil }
         return conversation.turns.map { turn -> String in

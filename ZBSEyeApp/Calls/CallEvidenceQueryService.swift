@@ -402,6 +402,13 @@ actor CallEvidenceQueryService {
         self.database = database
     }
 
+    func effectiveVocabulary(callID: Int64) async throws -> CallEffectiveVocabularySnapshot {
+        guard callID > 0 else { throw CallEvidenceRequestError.invalidIdentifier }
+        return try await database.pool.read { db in
+            try CallVocabularyService.loadEffectiveVocabulary(forCallID: callID, db: db)
+        }
+    }
+
     func mediaBytes(callID: Int64) async throws -> Int64 {
         guard callID > 0 else { throw CallEvidenceRequestError.invalidIdentifier }
         return try await database.pool.read { db in
@@ -992,7 +999,9 @@ actor CallEvidenceQueryService {
             )
         }
 
-        let activeVocabulary = CallTranscriptNormalizer.activeCustomVocabulary()
+        let activeVocabulary = try await database.pool.read { db in
+            try CallVocabularyService.loadEffectiveVocabulary(forCallID: callID, db: db).map
+        }
         let cacheKey: TurnsSnapshotCacheKey? = selector == .preferred
             ? TurnsSnapshotCacheKey(
                 callID: callID,

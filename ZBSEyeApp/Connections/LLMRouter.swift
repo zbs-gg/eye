@@ -155,7 +155,7 @@ actor LLMRouter {
             return .explicitInsight
         case .scheduledSummary:
             return .scheduledSummary
-        case .generatedLabels:
+        case .generatedLabels, .callVocabulary:
             return .generatedLabels
         }
     }
@@ -387,7 +387,7 @@ actor LLMRouter {
             }
             scheduledSummaryPending = item
 
-        case .generatedLabels:
+        case .generatedLabels, .callVocabulary:
             if let index = labelPending.firstIndex(where: {
                 Self.isEquivalent($0, to: request, snapshot: snapshot, fingerprint: fingerprint)
             }) {

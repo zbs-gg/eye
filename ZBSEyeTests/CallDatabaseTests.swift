@@ -317,8 +317,8 @@ final class CallDatabaseTests: XCTestCase {
             )
         }
         XCTAssertEqual(snapshot.appCount, 1)
-        XCTAssertEqual(snapshot.migrations.last, "v20_overflow_spool_receipts")
-        XCTAssertTrue(ZBSEyeDatabase.knownMigrations.contains("v20_overflow_spool_receipts"))
+        XCTAssertEqual(snapshot.migrations.last, "v21_call_vocabulary_rules")
+        XCTAssertTrue(ZBSEyeDatabase.knownMigrations.contains("v21_call_vocabulary_rules"))
         XCTAssertGreaterThanOrEqual(snapshot.triggerCount, 6)
     }
 

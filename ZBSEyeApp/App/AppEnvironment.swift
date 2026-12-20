@@ -289,6 +289,7 @@ final class AppEnvironment {
     @ObservationIgnored private(set) var speakerDiarizationModelStore: SpeakerDiarizationModelStore?
     @ObservationIgnored private(set) var callTranscriptWorker: CallTranscriptWorker?
     @ObservationIgnored private var callTranscriptWorkerTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var callVocabularyService: CallVocabularyService?
     @ObservationIgnored private(set) var speakerDiarizationWorker: SpeakerDiarizationWorker?
     @ObservationIgnored private var callEvidenceWorkerBarrier: CallEvidenceWorkerBarrier?
     @ObservationIgnored private var speakerDiarizationWorkerTask: Task<Void, Never>?
@@ -943,6 +944,7 @@ final class AppEnvironment {
                     self.storageDrainTask = nil
                 }
                 await self.callTranscriptWorker?.suspendAndDrain()
+                await self.callVocabularyService?.suspendAndDrain()
                 await self.speakerDiarizationWorker?.suspendAndDrain()
                 await self.whisperModelStore?.suspendAndDrain()
                 await self.speakerDiarizationModelStore?.suspendAndDrain()
@@ -973,6 +975,7 @@ final class AppEnvironment {
                         await self.whisperModelStore?.resumeAfterDrain()
                         await self.speakerDiarizationModelStore?.resumeAfterDrain()
                         await self.callTranscriptWorker?.resume()
+                        await self.callVocabularyService?.resume()
                         await self.speakerDiarizationWorker?.resume()
                         await self.callAutomationDispatcher?.resumeAfterRelocation()
                         await self.callAutomation?.resumeAfterSuspension()
@@ -1007,6 +1010,7 @@ final class AppEnvironment {
                         await self.whisperModelStore?.resumeAfterDrain()
                         await self.speakerDiarizationModelStore?.resumeAfterDrain()
                         await self.callTranscriptWorker?.resume()
+                        await self.callVocabularyService?.resume()
                         await self.speakerDiarizationWorker?.resume()
                         await self.callAutomationDispatcher?.resumeAfterRelocation()
                         await self.callAutomation?.resumeAfterSuspension()
@@ -1180,6 +1184,27 @@ final class AppEnvironment {
                     root: StorageLocation.speakerDiarizationModelRoot(under: resolvedDataRoot)
                 )
                 self.speakerDiarizationModelStore = speakerDiarizationModelStore
+                let callVocabularyService = CallVocabularyService(
+                    database: db,
+                    routerProvider: { [weak self] in
+                        await MainActor.run { self?.llmRouter }
+                    },
+                    authorizedSelectionProvider: { [weak self] in
+                        await MainActor.run {
+                            self?.ai.currentExecutionContext(for: .callVocabulary)?.selection
+                        }
+                    },
+                    onVocabularyUpdated: { callID in
+                        await MainActor.run {
+                            NotificationCenter.default.post(
+                                name: .callVocabularyDidUpdate,
+                                object: nil,
+                                userInfo: ["callID": callID]
+                            )
+                        }
+                    }
+                )
+                self.callVocabularyService = callVocabularyService
                 let callTranscriptWorker = CallTranscriptWorker(
                     repository: callRepository,
                     computeCoordinator: computeCoordinator,
@@ -1188,6 +1213,9 @@ final class AppEnvironment {
                     handyModelStore: handySpeechModelStore,
                     afterSourceTransition: { [weak callAutomationDispatcher] in
                         await callAutomationDispatcher?.kick()
+                    },
+                    afterFinalCommit: { [weak callVocabularyService] finalizedCallID in
+                        await callVocabularyService?.processFinalizedCall(callID: finalizedCallID)
                     }
                 )
                 self.callTranscriptWorker = callTranscriptWorker
@@ -1209,6 +1237,14 @@ final class AppEnvironment {
                                 return true
                             },
                             resume: { await callTranscriptWorker.resumeFromPrivacyBarrier() }
+                        ),
+                        .init(
+                            suspend: {
+                                await callVocabularyService
+                                    .suspendAndDrainForPrivacyBarrier()
+                                return true
+                            },
+                            resume: { await callVocabularyService.resumeFromPrivacyBarrier() }
                         ),
                         .init(
                             suspend: {
@@ -1250,7 +1286,12 @@ final class AppEnvironment {
                 )
                 if storage.freeBytes() < DiskReservePolicy.standard.pauseBytes {
                     await callTranscriptWorker.suspendAndDrain()
+                    await callVocabularyService.suspendAndDrain()
                     await speakerDiarizationWorker.suspendAndDrain()
+                } else {
+                    Task.detached(priority: .utility) {
+                        await callVocabularyService.startBackgroundBackfill(limit: 10)
+                    }
                 }
                 callTranscriptWorkerTask = Task.detached(priority: .utility) {
                     await callTranscriptWorker.runLoop()
@@ -2052,9 +2093,14 @@ final class AppEnvironment {
         let toMs: Int64 = lastSeconds == nil ? Int64.max : msFromDate(now)
         let fromMs: Int64 = lastSeconds.map { msFromDate(now.addingTimeInterval(-$0)) } ?? 0
         var ownsWorkerResume = false
+        var ownsVocabularyWorkerResume = false
         var ownsSpeakerWorkerResume = false
         if let callTranscriptWorker {
             ownsWorkerResume = await callTranscriptWorker
+                .suspendAndDrainForEvidenceMutation()
+        }
+        if let callVocabularyService {
+            ownsVocabularyWorkerResume = await callVocabularyService
                 .suspendAndDrainForEvidenceMutation()
         }
         if let speakerDiarizationWorker {
@@ -2089,6 +2135,11 @@ final class AppEnvironment {
            !recording.lowDiskPaused,
            !storageSettings.relocationInProgress {
             await callTranscriptWorker?.resume()
+        }
+        if ownsVocabularyWorkerResume,
+           !recording.lowDiskPaused,
+           !storageSettings.relocationInProgress {
+            await callVocabularyService?.resume()
         }
         if ownsSpeakerWorkerResume,
            !recording.lowDiskPaused,
@@ -2175,6 +2226,7 @@ final class AppEnvironment {
             await callAutomationDispatcher?.suspendAndDrainForRelocation()
             await callAutomation?.suspendAndDrain()
             await callTranscriptWorker?.suspendAndDrain()
+            await callVocabularyService?.suspendAndDrain()
             await speakerDiarizationWorker?.suspendAndDrain()
             await whisperModelStore?.suspendAndDrain()
             await speakerDiarizationModelStore?.suspendAndDrain()
@@ -2267,6 +2319,7 @@ final class AppEnvironment {
                     await self.whisperModelStore?.resumeAfterDrain()
                     await self.speakerDiarizationModelStore?.resumeAfterDrain()
                     await self.callTranscriptWorker?.resume()
+                    await self.callVocabularyService?.resume()
                     await self.speakerDiarizationWorker?.resume()
                     await self.builtInModels.refresh()
                     self.captureHealthController?.setSuspension(nil, nowMs: Self.epochMs())
@@ -2311,6 +2364,7 @@ final class AppEnvironment {
                 captureHealthController?.setSuspension(.lowDisk, nowMs: Self.epochMs())
                 await drainCaptureCoveragePersistence()
                 await callTranscriptWorker?.suspendAndDrain()
+                await callVocabularyService?.suspendAndDrain()
                 await speakerDiarizationWorker?.suspendAndDrain()
                 await calls.endAndWait(reason: .lowDisk)
                 let drain = await recording.pauseForLowDiskAndDrain(
@@ -2359,6 +2413,7 @@ final class AppEnvironment {
             // Stop speech scratch work first, then close the explicit Call
             // Envelope before draining the shared physical capture legs.
             await callTranscriptWorker?.suspendAndDrain()
+            await callVocabularyService?.suspendAndDrain()
             await speakerDiarizationWorker?.suspendAndDrain()
             await calls.endAndWait(reason: .lowDisk)
             let drain = await recording.pauseForLowDiskAndDrain(
@@ -2392,6 +2447,7 @@ final class AppEnvironment {
             captureHealthController?.setSuspension(nil, nowMs: Self.epochMs())
             recording.resumeAfterLowDisk()
             await callTranscriptWorker?.resume()
+            await callVocabularyService?.resume()
             await speakerDiarizationWorker?.resume()
             await meetingDetector?.automaticCallAdmissionDidChange()
         }
@@ -4477,6 +4533,7 @@ final class AppEnvironment {
         workersSuspendedForStorageOutage = true
         await vectorBackfill?.suspendAndDrain(owner: .storageOutage)
         await callTranscriptWorker?.suspendAndDrain()
+        await callVocabularyService?.suspendAndDrain()
         await speakerDiarizationWorker?.suspendAndDrain()
         _ = await browserHistoryImporter?.suspendAndDrainForRelocation()
         await callAutomationDispatcher?.suspendAndDrainForRelocation()
@@ -4494,6 +4551,7 @@ final class AppEnvironment {
         await browserHistoryImporter?.resumeAfterRelocation()
         await callAutomationDispatcher?.resumeAfterRelocation()
         await callTranscriptWorker?.resume()
+        await callVocabularyService?.resume()
         await speakerDiarizationWorker?.resume()
         await vectorBackfill?.resume(owner: .storageOutage)
     }

@@ -343,17 +343,30 @@ struct CallConversationSnapshot: Sendable {
     let hiddenDuplicates: Int
     let callStartMs: Int64
     let customExactVocabulary: [String: String]?
+    let bypassNormalization: Bool
 
-    static let empty = Self(turns: [], participants: [], hiddenDuplicates: 0, callStartMs: 0, customExactVocabulary: nil)
+    static let empty = Self(
+        turns: [],
+        participants: [],
+        hiddenDuplicates: 0,
+        callStartMs: 0,
+        customExactVocabulary: nil,
+        bypassNormalization: false
+    )
 
     static func make(
         segments: [CallTranscriptSegmentRow], speakers: [CallEvidenceSpeaker],
         callStartMs: Int64, duration: Double, selection: CallConversationSelection,
         selfDisplayName: String? = nil,
-        customExactVocabulary: [String: String]? = nil
+        customExactVocabulary: [String: String]? = nil,
+        bypassNormalization: Bool = false
     ) -> Self {
-        let effectiveVocabulary = customExactVocabulary ?? CallTranscriptNormalizer.activeCustomVocabulary()
-        let compiledCustomRules = CallTranscriptNormalizer.compiledCustomRules(for: effectiveVocabulary)
+        let effectiveVocabulary = bypassNormalization
+            ? nil
+            : (customExactVocabulary ?? CallTranscriptNormalizer.activeCustomVocabulary())
+        let compiledCustomRules = bypassNormalization
+            ? []
+            : CallTranscriptNormalizer.compiledCustomRules(for: effectiveVocabulary)
         let trimmedSelfName = selfDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSelfName = (trimmedSelfName?.isEmpty == false) ? trimmedSelfName : nil
         let directory = CallSpeakerDirectory(speakers: speakers, selfDisplayName: resolvedSelfName)
@@ -475,6 +488,7 @@ struct CallConversationSnapshot: Sendable {
             } else {
                 colorIndex = nil
             }
+            let rawJoined = group.map(\.text).joined(separator: " ")
             return CallConversationTurn(
                 id: first.id ?? Int64(first.ordinal), segments: group,
                 speakerKey: participant != nil ? key : nil,
@@ -483,10 +497,9 @@ struct CallConversationSnapshot: Sendable {
                 startSeconds: max(selection.startSeconds, Double(first.startMs - callStartMs) / 1_000),
                 endSeconds: min(selection.endSeconds ?? duration,
                     Double((group.map(\.endMs).max() ?? first.endMs) - callStartMs) / 1_000),
-                text: CallTranscriptNormalizer.normalize(
-                    group.map(\.text).joined(separator: " "),
-                    compiledCustomRules: compiledCustomRules
-                ),
+                text: bypassNormalization
+                    ? rawJoined
+                    : CallTranscriptNormalizer.normalize(rawJoined, compiledCustomRules: compiledCustomRules),
                 speakerKind: resolved.kind,
                 speakerId: resolved.kind == .owner ? "owner" : resolved.key
             )
@@ -496,7 +509,8 @@ struct CallConversationSnapshot: Sendable {
             participants: participants,
             hiddenDuplicates: hidden,
             callStartMs: callStartMs,
-            customExactVocabulary: effectiveVocabulary
+            customExactVocabulary: effectiveVocabulary,
+            bypassNormalization: bypassNormalization
         )
     }
 
@@ -652,12 +666,15 @@ struct CallConversationSnapshot: Sendable {
                 Double($0.endMs - callStartMs) / 1_000 > range.lowerBound
                     && Double($0.startMs - callStartMs) / 1_000 < range.upperBound
             }
-            let text = passages.count == turn.segments.count
-                ? turn.text
-                : CallTranscriptNormalizer.normalize(
-                    passages.map(\.text).joined(separator: " "),
-                    compiledCustomRules: compiledRules
-                )
+            let text: String
+            if passages.count == turn.segments.count {
+                text = turn.text
+            } else {
+                let joined = passages.map(\.text).joined(separator: " ")
+                text = bypassNormalization
+                    ? joined
+                    : CallTranscriptNormalizer.normalize(joined, compiledCustomRules: compiledRules)
+            }
             return "[\(Self.clock(max(0, turn.startSeconds - range.lowerBound)))] \(turn.speakerLabel)\n\(text)"
         }.joined(separator: "\n\n") + "\n"
     }
@@ -701,12 +718,15 @@ struct CallConversationSnapshot: Sendable {
                     && Double($0.startMs - callStartMs) / 1_000 < range.upperBound
             }
             let effectivePassages = passages.isEmpty ? turn.segments : passages
-            let text = effectivePassages.count == turn.segments.count
-                ? turn.text
-                : CallTranscriptNormalizer.normalize(
-                    effectivePassages.map(\.text).joined(separator: " "),
-                    compiledCustomRules: compiledRules
-                )
+            let text: String
+            if effectivePassages.count == turn.segments.count {
+                text = turn.text
+            } else {
+                let joined = effectivePassages.map(\.text).joined(separator: " ")
+                text = bypassNormalization
+                    ? joined
+                    : CallTranscriptNormalizer.normalize(joined, compiledCustomRules: compiledRules)
+            }
             let stamp = Self.shortClock(max(0, turn.startSeconds - range.lowerBound))
             return "**\(turn.speakerLabel)** `\(stamp)`\n\(text)"
         }.joined(separator: "\n\n")

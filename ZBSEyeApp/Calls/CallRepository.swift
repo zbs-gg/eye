@@ -2003,6 +2003,15 @@ actor CallRepository {
                         sql: "DELETE FROM call_speaker_revisions WHERE callId = ?",
                         arguments: [job.callId]
                     )
+                    if (try? db.tableExists("call_vocabulary_rules")) == true {
+                        try db.execute(
+                            sql: """
+                                DELETE FROM call_vocabulary_rules
+                                WHERE callId = ? AND source != 'user_manual' AND promotedGlobal = 0
+                                """,
+                            arguments: [job.callId]
+                        )
+                    }
                 }
                 try db.execute(
                     sql: """

@@ -86,6 +86,7 @@ actor CallTranscriptWorker {
     private let helperLauncher: HelperLauncher
     private let cancelHelper: HelperCancellation
     private let afterSourceTransition: @Sendable () async -> Void
+    private let afterFinalCommit: @Sendable (Int64) async -> Void
     private var suspended = false
     private var privacySuspensionCount = 0
     private var activeOperation: Task<CallTranscriptWorkerRunResult, Never>?
@@ -99,7 +100,8 @@ actor CallTranscriptWorker {
         modelReadiness: @escaping ModelReadiness,
         helperLauncher: @escaping HelperLauncher,
         cancelHelper: @escaping HelperCancellation,
-        afterSourceTransition: @escaping @Sendable () async -> Void = {}
+        afterSourceTransition: @escaping @Sendable () async -> Void = {},
+        afterFinalCommit: @escaping @Sendable (Int64) async -> Void = { _ in }
     ) {
         self.repository = repository
         self.computeCoordinator = computeCoordinator
@@ -111,6 +113,7 @@ actor CallTranscriptWorker {
         self.helperLauncher = helperLauncher
         self.cancelHelper = cancelHelper
         self.afterSourceTransition = afterSourceTransition
+        self.afterFinalCommit = afterFinalCommit
     }
 
     init(
@@ -121,7 +124,8 @@ actor CallTranscriptWorker {
         handyModelStore: HandySpeechModelStore,
         modelManifest: WhisperModelManifest = .largeV3Turbo,
         executablePath: String = Bundle.main.executableURL?.path ?? CommandLine.arguments[0],
-        afterSourceTransition: @escaping @Sendable () async -> Void = {}
+        afterSourceTransition: @escaping @Sendable () async -> Void = {},
+        afterFinalCommit: @escaping @Sendable (Int64) async -> Void = { _ in }
     ) {
         let builtInRunner = WhisperHelperProcessRunner(executablePath: executablePath)
         self.repository = repository
@@ -147,6 +151,7 @@ actor CallTranscriptWorker {
             builtInRunner.cancel()
         }
         self.afterSourceTransition = afterSourceTransition
+        self.afterFinalCommit = afterFinalCommit
     }
 
     func runOne(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)) async
@@ -322,6 +327,9 @@ actor CallTranscriptWorker {
                 nowMs: Int64(Date().timeIntervalSince1970 * 1_000)
             )
             await lease.release()
+            if commit.final {
+                await afterFinalCommit(evidence.call.id ?? evidence.job.callId)
+            }
             return .completed(jobID: jobID, final: commit.final)
         } catch {
             await lease.release()

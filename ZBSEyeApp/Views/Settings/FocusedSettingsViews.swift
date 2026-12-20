@@ -333,6 +333,12 @@ struct AISettingsView: View {
                             title: "Activity labels",
                             detail: "Generate short labels for captured activity from text excerpts."
                         )
+                        Divider()
+                        automaticConsumerToggle(
+                            .callVocabulary,
+                            title: "Call term polish",
+                            detail: "Fix misheard project names and technical terms after a call using visible screen terms."
+                        )
                     }
                 }
                 Label(
@@ -407,9 +413,15 @@ struct AISettingsView: View {
         let recipient = env.ai.activeProvider
             .flatMap { env.ai.recipientDisclosure(for: $0) }
             ?? String(localized: "the active cloud provider")
-        let purpose = consumer == .scheduledSummary
-            ? String(localized: "scheduled summaries")
-            : String(localized: "activity labels")
+        let purpose: String
+        switch consumer {
+        case .scheduledSummary:
+            purpose = String(localized: "scheduled summaries")
+        case .callVocabulary:
+            purpose = String(localized: "post-call term corrections")
+        default:
+            purpose = String(localized: "activity labels")
+        }
         return String(localized: "ZBS Eye will automatically send only the text excerpts needed for \(purpose) to \(recipient). Raw screenshots, audio, and file paths are not sent.")
     }
 }

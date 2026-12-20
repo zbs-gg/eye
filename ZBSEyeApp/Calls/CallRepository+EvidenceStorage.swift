@@ -118,6 +118,12 @@ extension CallRepository {
                         """,
                     arguments: [receipt.callID]
                 )
+                if (try? db.tableExists("call_vocabulary_rules")) == true {
+                    try db.execute(
+                        sql: "DELETE FROM call_vocabulary_rules WHERE callId = ?",
+                        arguments: [receipt.callID]
+                    )
+                }
             }
         }
     }
@@ -797,6 +803,12 @@ extension CallRepository {
                 sql: "DELETE FROM call_transcript_jobs WHERE callId = ?",
                 arguments: [manifest.callID]
             )
+            if (try? db.tableExists("call_vocabulary_rules")) == true {
+                try db.execute(
+                    sql: "DELETE FROM call_vocabulary_rules WHERE callId = ?",
+                    arguments: [manifest.callID]
+                )
+            }
             try db.execute(
                 sql: """
                     DELETE FROM call_bookmarks
@@ -1311,6 +1323,12 @@ extension CallRepository {
                 sql: "DELETE FROM call_transcript_jobs WHERE callId = ?",
                 arguments: [callID]
             )
+            if (try? db.tableExists("call_vocabulary_rules")) == true {
+                try db.execute(
+                    sql: "DELETE FROM call_vocabulary_rules WHERE callId = ?",
+                    arguments: [callID]
+                )
+            }
             try db.execute(
                 sql: "DELETE FROM call_bookmarks WHERE callId = ?",
                 arguments: [callID]

@@ -257,6 +257,7 @@ final class ZBSEyeDatabase: Sendable {
             "v18_call_conversation",
             "v19_call_speaker_profiles",
             "v20_overflow_spool_receipts",
+            "v21_call_vocabulary_rules",
         ]
     private static func warnIfNewerSchema(_ pool: DatabasePool) {
         let applied = (try? pool.read { db in
@@ -1305,6 +1306,30 @@ final class ZBSEyeDatabase: Sendable {
                     kind           TEXT NOT NULL CHECK (kind IN ('screen', 'audio', 'call')),
                     committedAtMs  INTEGER NOT NULL
                 );
+                """)
+        }
+        m.registerMigration("v21_call_vocabulary_rules") { db in
+            try db.execute(sql: """
+                CREATE TABLE call_vocabulary_rules (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    callId          INTEGER NOT NULL REFERENCES calls(id) ON DELETE CASCADE,
+                    mediaGeneration INTEGER NOT NULL CHECK (mediaGeneration >= 0),
+                    wrongPhrase     TEXT NOT NULL COLLATE NOCASE,
+                    canonicalTerm   TEXT NOT NULL,
+                    source          TEXT NOT NULL CHECK (source IN ('screen_phonetic', 'ai_assisted', 'user_manual')),
+                    confidence      DOUBLE NOT NULL DEFAULT 1.0 CHECK (confidence >= 0.0 AND confidence <= 1.0),
+                    screenFrames    INTEGER NOT NULL DEFAULT 0 CHECK (screenFrames >= 0),
+                    enabled         INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                    promotedGlobal  INTEGER NOT NULL DEFAULT 0 CHECK (promotedGlobal IN (0, 1)),
+                    providerId      TEXT,
+                    modelId         TEXT,
+                    createdAtMs     INTEGER NOT NULL,
+                    UNIQUE(callId, wrongPhrase)
+                );
+                CREATE INDEX idx_call_vocabulary_rules_call
+                    ON call_vocabulary_rules(callId, enabled);
+                CREATE INDEX idx_call_vocabulary_rules_global
+                    ON call_vocabulary_rules(wrongPhrase, enabled, promotedGlobal);
                 """)
         }
         return m

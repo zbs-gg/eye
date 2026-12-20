@@ -79,6 +79,11 @@ struct CallDetailView: View {
     @State private var askDrawerOpen = false
     @FocusState private var floatingAskFocused: Bool
 
+    @State private var vocabularySnapshot = CallEffectiveVocabularySnapshot(map: [:], callRules: [])
+    @State private var showVocabularyPopover = false
+    @State private var showRawWhisperText = false
+    @State private var showVocabularyAIConsentAlert = false
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ScrollView {
@@ -168,6 +173,24 @@ struct CallDetailView: View {
             exportTask?.cancel()
             exportPanel?.cancel(nil)
             videoPlayer?.pause()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .callVocabularyDidUpdate)) { note in
+            guard let updatedID = note.userInfo?["callID"] as? Int64,
+                  updatedID == callID else { return }
+            Task { await reloadVocabularyOnly() }
+        }
+        .alert("Allow post-call term polish?", isPresented: $showVocabularyAIConsentAlert) {
+            Button("Allow") {
+                guard let provider = env.ai.activeProvider else { return }
+                _ = env.ai.setAutomaticConsumerConsent(.callVocabulary, enabled: true, for: provider)
+                Task { await env.callVocabularyService?.scheduleAIPass(callID: callID) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            let recipient = env.ai.activeProvider
+                .flatMap { env.ai.recipientDisclosure(for: $0) }
+                ?? String(localized: "the active AI provider")
+            Text("ZBS Eye will send only visible screen terms and short suspect phrases after a call to \(recipient). Raw screenshots, audio, and file paths are never sent.")
         }
         .sheet(isPresented: $showTrimSheet) {
             if let evidence {
@@ -346,6 +369,24 @@ struct CallDetailView: View {
                 .buttonStyle(.borderless)
                 .help("Search in transcript")
 
+                if !vocabularySnapshot.callRules.isEmpty {
+                    let activeRuleCount = showRawWhisperText
+                        ? 0
+                        : vocabularySnapshot.callRules.filter(\.enabled).count
+                    Button {
+                        showVocabularyPopover.toggle()
+                    } label: {
+                        Text("Terms (\(activeRuleCount))")
+                            .font(.callout)
+                            .foregroundStyle(activeRuleCount > 0 ? .primary : .secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Auto-corrected terms from this call")
+                    .popover(isPresented: $showVocabularyPopover, arrowEdge: .bottom) {
+                        vocabularyPopoverContent
+                    }
+                }
+
                 Button {
                     copyMarkdownToPasteboard()
                 } label: {
@@ -371,6 +412,15 @@ struct CallDetailView: View {
                 .help("Save transcript as a Markdown (.md) file")
 
                 moreActionsMenu(evidence)
+                    .popover(
+                        isPresented: Binding(
+                            get: { showVocabularyPopover && vocabularySnapshot.callRules.isEmpty },
+                            set: { if !$0 { showVocabularyPopover = false } }
+                        ),
+                        arrowEdge: .bottom
+                    ) {
+                        vocabularyPopoverContent
+                    }
             }
         }
     }
@@ -456,6 +506,29 @@ struct CallDetailView: View {
                 )
             )
             .disabled(savingSelection)
+
+            Button {
+                showVocabularyPopover = true
+            } label: {
+                Label("Call terms…", systemImage: "character.book.closed")
+            }
+
+            if let provider = env.ai.activeProvider {
+                let hasConsent = env.ai.hasConsent(provider, for: .callVocabulary)
+                Button {
+                    if hasConsent {
+                        Task { await env.callVocabularyService?.scheduleAIPass(callID: callID) }
+                    } else {
+                        showVocabularyAIConsentAlert = true
+                    }
+                } label: {
+                    Label(
+                        hasConsent ? "Re-run AI term polish" : "Enable auto AI term polish…",
+                        systemImage: "sparkles"
+                    )
+                }
+                .disabled(evidence.call.endTs == nil)
+            }
 
             Divider()
 
@@ -1248,6 +1321,9 @@ struct CallDetailView: View {
                 knownSpeakers = directory.speakers
                 selfDisplayName = directory.selfName ?? AppEnvironment.defaultMacOwnerFirstName()
             }
+            if let vocab = try? await service.effectiveVocabulary(callID: callID) {
+                vocabularySnapshot = vocab
+            }
             if resetSegments || revisionChanged || segments.isEmpty || hasMoreSegments {
                 loadingMore = true
                 defer { loadingMore = false }
@@ -1418,6 +1494,8 @@ struct CallDetailView: View {
         let durationSnapshot = recordingDuration
         let selectionSnapshot = conversationSelection
         let selfNameSnapshot = selfDisplayName
+        let vocabSnapshot: [String: String] = showRawWhisperText ? [:] : vocabularySnapshot.map
+        let rawModeSnapshot = showRawWhisperText
         conversationBuildGeneration &+= 1
         let generation = conversationBuildGeneration
         conversationBuildTask?.cancel()
@@ -1429,12 +1507,124 @@ struct CallDetailView: View {
                     callStartMs: callStartMs,
                     duration: durationSnapshot,
                     selection: selectionSnapshot,
-                    selfDisplayName: selfNameSnapshot
+                    selfDisplayName: selfNameSnapshot,
+                    customExactVocabulary: vocabSnapshot,
+                    bypassNormalization: rawModeSnapshot
                 )
             }.value
             guard !Task.isCancelled, conversationBuildGeneration == generation else { return }
             conversation = built
         }
+    }
+
+    private func reloadVocabularyOnly() async {
+        guard let service = env.callEvidenceQueryService,
+              let vocab = try? await service.effectiveVocabulary(callID: callID) else { return }
+        vocabularySnapshot = vocab
+        rebuildConversation()
+    }
+
+    private var vocabularyPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Call terms")
+                    .font(.headline)
+                Spacer()
+                Toggle("Raw Whisper", isOn: Binding(
+                    get: { showRawWhisperText },
+                    set: { newValue in
+                        showRawWhisperText = newValue
+                        rebuildConversation()
+                    }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.caption)
+            }
+
+            if vocabularySnapshot.callRules.isEmpty {
+                Text("No call-specific term replacements yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(vocabularySnapshot.callRules) { rule in
+                            HStack(spacing: 8) {
+                                Toggle("", isOn: Binding(
+                                    get: { rule.enabled },
+                                    set: { enabled in
+                                        guard let ruleID = rule.id else { return }
+                                        Task {
+                                            _ = try? await env.callVocabularyService?.setRuleEnabled(
+                                                ruleID: ruleID,
+                                                enabled: enabled
+                                            )
+                                            await reloadVocabularyOnly()
+                                        }
+                                    }
+                                ))
+                                .labelsHidden()
+                                .controlSize(.small)
+
+                                Text("\(rule.wrongPhrase) → \(rule.canonicalTerm)")
+                                    .font(.callout)
+                                    .lineLimit(1)
+
+                                Spacer(minLength: 4)
+
+                                Text(rule.source == .aiAssisted ? "AI" : "Screen")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+
+                                Button {
+                                    guard let ruleID = rule.id else { return }
+                                    Task {
+                                        _ = try? await env.callVocabularyService?.setRulePromotedGlobal(
+                                            ruleID: ruleID,
+                                            promoted: !rule.promotedGlobal
+                                        )
+                                        await reloadVocabularyOnly()
+                                    }
+                                } label: {
+                                    Image(systemName: rule.promotedGlobal ? "pin.fill" : "pin")
+                                        .font(.caption)
+                                        .foregroundStyle(rule.promotedGlobal ? Color.accentColor : .secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(rule.promotedGlobal ? "Pinned for all calls" : "Use in all calls")
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 210)
+            }
+
+            if let provider = env.ai.activeProvider {
+                Divider()
+                let hasConsent = env.ai.hasConsent(provider, for: .callVocabulary)
+                Toggle("Auto-polish terms after calls (\(provider.displayName))", isOn: Binding(
+                    get: { hasConsent },
+                    set: { enabled in
+                        if enabled {
+                            if provider.isCloud {
+                                showVocabularyPopover = false
+                                showVocabularyAIConsentAlert = true
+                            } else {
+                                _ = env.ai.setAutomaticConsumerConsent(.callVocabulary, enabled: true, for: provider)
+                                Task { await env.callVocabularyService?.scheduleAIPass(callID: callID) }
+                            }
+                        } else {
+                            _ = env.ai.setAutomaticConsumerConsent(.callVocabulary, enabled: false, for: provider)
+                        }
+                    }
+                ))
+                .controlSize(.small)
+                .font(.caption)
+            }
+        }
+        .padding(12)
+        .frame(width: 350)
     }
 
     private func toggleConversation() {
