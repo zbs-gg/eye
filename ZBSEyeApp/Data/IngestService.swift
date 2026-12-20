@@ -8,29 +8,60 @@ import GRDB
 /// object, but one serialized writer channel of the pool). Automatic retention
 /// never sweeps physical orphans; exact admission reconciliation detects them.
 actor IngestService {
-    private let db: ZBSEyeDatabase
-    private let storage: StorageManager
+    private enum PendingCoverageMutation: Sendable {
+        case open(CaptureCoverageOpen)
+        case close(CaptureCoverageClose)
+    }
+
+    private var db: ZBSEyeDatabase?
+    private var storage: StorageManager?
     private let overflowSpool: OverflowSpoolStore?
     private let shouldSpoolLocally: (@Sendable () async -> Bool)?
+    private let onSpoolCountsChanged: (@Sendable (OverflowSpoolCounts) async -> Void)?
     private let onStorageIOError: (@Sendable (any Error) async -> Void)?
     private let writeBarrier = IngestWriteBarrier()
+    private var pendingCoverageMutations: [PendingCoverageMutation] = []
 
     // NB: ingest deliberately does NOT embed. Frames/transcripts are written without a vector; the continuous
     // VectorBackfill indexer fills vectors in the background (off the hot path, model unloaded on idle). FTS is
     // instant regardless; semantic search catches up within ~20s. This is what keeps the e5 model out of the
     // per-frame path (it used to be loaded 24/7 and embed every capture).
     init(
-        db: ZBSEyeDatabase,
-        storage: StorageManager,
+        db: ZBSEyeDatabase? = nil,
+        storage: StorageManager? = nil,
         overflowSpool: OverflowSpoolStore? = nil,
         shouldSpoolLocally: (@Sendable () async -> Bool)? = nil,
+        onSpoolCountsChanged: (@Sendable (OverflowSpoolCounts) async -> Void)? = nil,
         onStorageIOError: (@Sendable (any Error) async -> Void)? = nil
     ) {
         self.db = db
         self.storage = storage
         self.overflowSpool = overflowSpool
         self.shouldSpoolLocally = shouldSpoolLocally
+        self.onSpoolCountsChanged = onSpoolCountsChanged
         self.onStorageIOError = onStorageIOError
+    }
+
+    func attachPrimary(db: ZBSEyeDatabase, storage: StorageManager) async {
+        self.db = db
+        self.storage = storage
+        guard !pendingCoverageMutations.isEmpty else { return }
+        let queued = pendingCoverageMutations
+        pendingCoverageMutations.removeAll()
+        for mutation in queued {
+            switch mutation {
+            case .open(let open):
+                _ = try? await persistOpenCoverage(open, in: db)
+            case .close(let close):
+                _ = try? await persistCloseCoverage(close, in: db)
+            }
+        }
+    }
+
+    private func notifySpoolCountsChanged() async {
+        guard let overflowSpool, let onSpoolCountsChanged else { return }
+        let counts = await overflowSpool.counts()
+        Task { await onSpoolCountsChanged(counts) }
     }
 
     /// Reentrancy-safe barrier. Capture/audio producers are stopped before this
@@ -53,6 +84,9 @@ actor IngestService {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
         defer { writeBarrier.finishWrite() }
+        guard let db else {
+            throw StorageLocationError.configuredRootUnavailable("primary database offline")
+        }
         try await db.pool.write { database in
             try database.execute(
                 sql: """
@@ -112,6 +146,7 @@ actor IngestService {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
         defer { writeBarrier.finishWrite() }
+        guard let db else { return }
         try await db.pool.write { database in
             try database.execute(
                 sql: """
@@ -132,7 +167,15 @@ actor IngestService {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
         defer { writeBarrier.finishWrite() }
-        return try await db.pool.write { dbc in
+        guard let db else {
+            pendingCoverageMutations.append(.open(open))
+            return true
+        }
+        return try await persistOpenCoverage(open, in: db)
+    }
+
+    private func persistOpenCoverage(_ open: CaptureCoverageOpen, in db: ZBSEyeDatabase) async throws -> Bool {
+        try await db.pool.write { dbc in
             if let existing = try Row.fetchOne(
                 dbc,
                 sql: """
@@ -185,7 +228,15 @@ actor IngestService {
             throw DatabaseWriterMaintenanceError.suspendedForRelocation
         }
         defer { writeBarrier.finishWrite() }
-        return try await db.pool.write { dbc in
+        guard let db else {
+            pendingCoverageMutations.append(.close(close))
+            return true
+        }
+        return try await persistCloseCoverage(close, in: db)
+    }
+
+    private func persistCloseCoverage(_ close: CaptureCoverageClose, in db: ZBSEyeDatabase) async throws -> Bool {
+        try await db.pool.write { dbc in
             try dbc.execute(
                 sql: """
                     UPDATE capture_coverage_intervals
@@ -217,12 +268,16 @@ actor IngestService {
         }
         var barrierActive = true
         defer { if barrierActive { writeBarrier.finishWrite() } }
-        if let shouldSpoolLocally, await shouldSpoolLocally(), let overflowSpool {
+        if await shouldUseOverflowSpool(), let overflowSpool {
             _ = try await overflowSpool.spoolScreenCapture(
                 rec,
-                primaryMediaDirectory: storage.mediaDirectory
+                primaryMediaDirectory: storage?.mediaDirectory
             )
+            await notifySpoolCountsChanged()
             return 0
+        }
+        guard let db, let storage else {
+            throw StorageLocationError.configuredRootUnavailable("primary storage offline")
         }
         // 1) We write the frame file BEFORE the transaction (if capture handed over bytes), the path — into the record.
         //    let (not var) — otherwise Swift 6 won't allow capturing it in the concurrent write closure.
@@ -310,6 +365,7 @@ actor IngestService {
                         rec,
                         primaryMediaDirectory: storage.mediaDirectory
                     )
+                    await notifySpoolCountsChanged()
                     return 0
                 }
             }
@@ -318,7 +374,9 @@ actor IngestService {
     }
 
     func shouldUseOverflowSpool() async -> Bool {
-        guard overflowSpool != nil, let shouldSpoolLocally else { return false }
+        guard overflowSpool != nil else { return false }
+        if db == nil || storage == nil { return true }
+        guard let shouldSpoolLocally else { return false }
         return await shouldSpoolLocally()
     }
 
@@ -334,12 +392,19 @@ actor IngestService {
         }
         var barrierActive = true
         defer { if barrierActive { writeBarrier.finishWrite() } }
-        if let shouldSpoolLocally, await shouldSpoolLocally(), let overflowSpool {
+        if await shouldUseOverflowSpool(), let overflowSpool {
+            guard let src = sourceFileURL ?? storage?.url(forRelative: rec.relativePath) else {
+                throw StorageLocationError.configuredRootUnavailable("missing audio staging source")
+            }
             _ = try await overflowSpool.spoolAudioCapture(
                 rec,
-                sourceFileURL: sourceFileURL ?? storage.url(forRelative: rec.relativePath)
+                sourceFileURL: src
             )
+            await notifySpoolCountsChanged()
             return 0
+        }
+        guard let db, let storage else {
+            throw StorageLocationError.configuredRootUnavailable("primary storage offline")
         }
         let tsMs = Int64(rec.timestamp.timeIntervalSince1970 * 1000)
         let bytes = rec.bytes ?? storage.fileSize(relativePath: rec.relativePath)
@@ -364,6 +429,7 @@ actor IngestService {
                         rec,
                         sourceFileURL: sourceFileURL ?? storage.url(forRelative: rec.relativePath)
                     )
+                    await notifySpoolCountsChanged()
                     return 0
                 }
             }
@@ -381,9 +447,10 @@ actor IngestService {
         var barrierActive = true
         defer { if barrierActive { writeBarrier.finishWrite() } }
         guard rec.audioId > 0 else { return 0 }
-        if let shouldSpoolLocally, await shouldSpoolLocally() {
+        if await shouldUseOverflowSpool() {
             return 0
         }
+        guard let db else { return 0 }
         // No vector here — enqueue for the background indexer (off the hot path). FTS stays instant; the
         // cross-lingual vector ('a ru query finds an en call') is filled by the indexer shortly after.
         let tsMs = Int64(rec.ts.timeIntervalSince1970 * 1000)

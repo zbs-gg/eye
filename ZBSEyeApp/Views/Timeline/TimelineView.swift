@@ -30,12 +30,17 @@ struct TimelineView: View {
                             await store.seek(to: moment)
                         }
                     }
+            } else if env.isColdSpoolWaitingForPrimaryStorage {
+                OfflineSpoolUnavailableView()
             } else if let err = env.dataError {
                 ContentUnavailableView {
                     Label("History couldn’t be opened", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text("Open diagnostics to check storage and access to your history.")
                 } actions: {
+                    Button(env.reconnectStorageActionLabel) {
+                        Task { await env.reconnectStorageNow(allowInteractiveMount: true) }
+                    }
                     Button("Open diagnostics") { env.showSelfRepair = true }
                     DisclosureGroup("Error details") { Text(err).textSelection(.enabled) }
                 }

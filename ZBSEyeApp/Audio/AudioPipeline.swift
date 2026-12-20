@@ -4,7 +4,7 @@ import AVFoundation
 /// Consumer of microphone frames (actor): VAD segmentation → m4a writing → ingest audio_capture →
 /// transcription queue. All sample processing and file writing happen off main. It only reports the fact "segment closed".
 actor AudioPipeline {
-    private let storage: StorageManager
+    private var storage: StorageManager?
     private let ingest: IngestService
     private let transcription: TranscriptionService
     private let config: AudioConfig
@@ -16,7 +16,7 @@ actor AudioPipeline {
     private var sampleRate: Double = 48_000
     private var seq: Int64 = 0
 
-    init(storage: StorageManager, ingest: IngestService,
+    init(storage: StorageManager?, ingest: IngestService,
          transcription: TranscriptionService, config: AudioConfig, channel: String) {
         self.storage = storage
         self.ingest = ingest
@@ -24,6 +24,10 @@ actor AudioPipeline {
         self.config = config
         self.channel = channel
         self.segmenter = VADSegmenter(config: config)
+    }
+
+    func attachPrimaryStorage(_ storage: StorageManager) {
+        self.storage = storage
     }
 
     func reset() {
@@ -69,9 +73,8 @@ actor AudioPipeline {
         seq &+= 1
         // channel in the name — otherwise the mic and system pipelines could collide on the same ms+seq.
         let rel = "audio_\(channel)_\(Int64(ts.timeIntervalSince1970 * 1000))_\(seq).m4a"
-        let url = storage.url(forRelative: rel)
         let useSpool = await ingest.shouldUseOverflowSpool()
-        if useSpool, let stagingURL = await ingest.stagingAudioFileURL(relativePath: rel) {
+        if useSpool || storage == nil, let stagingURL = await ingest.stagingAudioFileURL(relativePath: rel) {
             defer { try? FileManager.default.removeItem(at: stagingURL) }
             do {
                 let bytes = try Self.writeM4A(samples: accumulator, sampleRate: sampleRate,
@@ -88,6 +91,8 @@ actor AudioPipeline {
             }
             return
         }
+        guard let storage else { return }
+        let url = storage.url(forRelative: rel)
         do {
             let bytes = try Self.writeM4A(samples: accumulator, sampleRate: sampleRate,
                                           targetRate: config.targetSampleRate, to: url)

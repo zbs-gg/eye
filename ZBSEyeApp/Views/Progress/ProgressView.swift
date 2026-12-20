@@ -44,6 +44,8 @@ struct MemoryProgressView: View {
                         Divider()
                         nextMilestoneRow(s)
                     }
+                } else if env.isColdSpoolWaitingForPrimaryStorage {
+                    OfflineSpoolUnavailableView()
                 } else if let err = env.dataError {
                     // Honest-state: DB didn't come up — a hard error, not "still loading".
                     Label(err, systemImage: "exclamationmark.triangle.fill")

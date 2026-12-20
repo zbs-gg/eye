@@ -26,6 +26,7 @@ enum StorageLocationError: LocalizedError, Equatable {
 enum StorageLocation {
     static let bookmarkKey = "zbseye.dataRoot.bookmark"
     static let pathKey = "zbseye.dataRoot.path"
+    static let diskImagePathKey = "zbseye.dataRoot.diskImagePath"
 
     /// Data root. Priority: bookmark → path → legacy ~/Library/Application Support/ZBS Eye.
     static func dataRoot() -> URL {
@@ -164,23 +165,37 @@ enum StorageLocation {
     }
 
     /// Whether a NON-default root is configured (for the "move back" UI).
-    static func isRelocated() -> Bool {
-        resolveConfiguredRoot() != nil
+    static func isRelocated(defaults: UserDefaults = .standard) -> Bool {
+        let bookmark = defaults.data(forKey: bookmarkKey)
+        let path = defaults.string(forKey: pathKey)
+        if resolveConfiguredRoot(
+            bookmarkData: bookmark,
+            configuredPath: path,
+            refreshingStaleBookmarkIn: defaults,
+            allowBookmarkResolution: false
+        ) != nil {
+            return true
+        }
+        return unavailableConfiguredPath(defaults: defaults, resolveBookmark: false) != nil
     }
 
     /// ANTI-SPLIT-BRAIN: relocate was configured, but the target volume is currently unavailable (external SSD unplugged).
     /// Returns the configured path — bootstrap on it REFUSES to start on legacy "from scratch"
     /// (otherwise the user would see an empty history, while new frames would land in a split). nil = all good.
-    static func unavailableConfiguredPath() -> String? {
-        let d = UserDefaults.standard
-        let bookmark = d.data(forKey: bookmarkKey)
-        let path = d.string(forKey: pathKey)
+    /// Pass `resolveBookmark: false` during frequent background polling to avoid `DiskImages` log spam while unmounted.
+    static func unavailableConfiguredPath(
+        defaults: UserDefaults = .standard,
+        resolveBookmark: Bool = true
+    ) -> String? {
+        let bookmark = defaults.data(forKey: bookmarkKey)
+        let path = defaults.string(forKey: pathKey)
         let configured = bookmark != nil || path != nil
         guard configured,
               resolveConfiguredRoot(
                   bookmarkData: bookmark,
                   configuredPath: path,
-                  refreshingStaleBookmarkIn: d
+                  refreshingStaleBookmarkIn: defaults,
+                  allowBookmarkResolution: resolveBookmark
               ) == nil else { return nil }
         return path ?? "(external volume)"
     }
@@ -190,6 +205,7 @@ enum StorageLocation {
         let d = UserDefaults.standard
         if let data = try? url.bookmarkData() { d.set(data, forKey: bookmarkKey) }
         d.set(url.path, forKey: pathKey)
+        d.removeObject(forKey: diskImagePathKey)
     }
 
     /// Reset to legacy (move back into Application Support).
@@ -197,12 +213,20 @@ enum StorageLocation {
         let d = UserDefaults.standard
         d.removeObject(forKey: bookmarkKey)
         d.removeObject(forKey: pathKey)
+        d.removeObject(forKey: diskImagePathKey)
     }
 
     /// Human-readable path of the current root (for Settings).
-    static func displayPath() -> String {
+    static func displayPath(defaults: UserDefaults = .standard) -> String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let p = dataRoot().path
+        let p: String
+        if let missing = unavailableConfiguredPath(defaults: defaults, resolveBookmark: false) {
+            p = missing
+        } else if defaults === UserDefaults.standard {
+            p = dataRoot().path
+        } else {
+            p = (try? resolveHeadlessRoot(defaults: defaults).path) ?? legacyRoot().path
+        }
         return p.hasPrefix(home) ? "~" + p.dropFirst(home.count) : p
     }
 
@@ -218,20 +242,24 @@ enum StorageLocation {
     private static func resolveConfiguredRoot(
         bookmarkData: Data?,
         configuredPath: String?,
-        refreshingStaleBookmarkIn defaults: UserDefaults
+        refreshingStaleBookmarkIn defaults: UserDefaults,
+        allowBookmarkResolution: Bool = true
     ) -> URL? {
-        if let data = bookmarkData {
+        if let path = configuredPath, FileManager.default.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        if allowBookmarkResolution, let data = bookmarkData {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale),
                FileManager.default.fileExists(atPath: url.path) {
                 if stale, let fresh = try? url.bookmarkData() {
                     defaults.set(fresh, forKey: bookmarkKey)
                 }
+                if url.path != configuredPath {
+                    defaults.set(url.path, forKey: pathKey)
+                }
                 return url
             }
-        }
-        if let path = configuredPath, FileManager.default.fileExists(atPath: path) {
-            return URL(fileURLWithPath: path, isDirectory: true)
         }
         return nil   // bookmark/path are set, but unavailable (volume unplugged) → do NOT silently fall back to legacy: see dataRoot fallback
     }

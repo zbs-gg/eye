@@ -568,4 +568,305 @@ final class StorageResilienceTests: XCTestCase {
             XCTAssertEqual(error, .unsafePath)
         }
     }
+
+    func testColdStartIngestBuffersWithoutPrimaryDBAndPromotesWithCoverageReplay() async throws {
+        let rootDir = try makeTempDir("cold-start-ingest")
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let spoolDir = rootDir.appendingPathComponent("spool", isDirectory: true)
+        let spool = try OverflowSpoolStore(
+            rootURL: spoolDir,
+            maxSpoolBytesOverride: 512 * 1024 * 1024,
+            internalReserveBytes: 0,
+            criticalFloorBytes: 0,
+            availableBytesProvider: { 10 * 1024 * 1024 * 1024 }
+        )
+
+        actor SpoolCounterBox {
+            var latest = OverflowSpoolCounts(frames: 0, audio: 0, calls: 0)
+            var isOffline = true
+            func update(_ c: OverflowSpoolCounts) { latest = c }
+            func setOffline(_ v: Bool) { isOffline = v }
+        }
+        let stateBox = SpoolCounterBox()
+
+        let ingest = IngestService(
+            db: nil,
+            storage: nil,
+            overflowSpool: spool,
+            shouldSpoolLocally: { await stateBox.isOffline },
+            onSpoolCountsChanged: { counts in await stateBox.update(counts) }
+        )
+
+        let useSpoolWhileCold = await ingest.shouldUseOverflowSpool()
+        XCTAssertTrue(useSpoolWhileCold)
+
+        // Open and close a coverage interval before any DB exists.
+        let open = CaptureCoverageOpen(
+            leg: .screen,
+            reason: .screenStreamStalled,
+            episodeID: "ep-cold-1",
+            generation: 1,
+            startMs: 1_797_500_000_000
+        )
+        let close = CaptureCoverageClose(
+            leg: .screen,
+            episodeID: "ep-cold-1",
+            generation: 1,
+            endMs: 1_797_500_005_000,
+            cause: .verifiedProgress
+        )
+        let openedCold = try await ingest.openCaptureCoverage(open)
+        let closedCold = try await ingest.closeCaptureCoverage(close)
+        XCTAssertTrue(openedCold)
+        XCTAssertTrue(closedCold)
+
+        // Buffer a screen frame and an audio segment while primary storage is unmounted.
+        let ts = Date(timeIntervalSince1970: 1_797_500_010)
+        let frameResult = try await ingest.ingest(
+            ScreenCaptureRecord(
+                timestamp: ts,
+                bundleId: "com.apple.Terminal",
+                appName: "Terminal",
+                windowTitle: "cold-spool",
+                browserURL: nil,
+                monitorId: "display-1",
+                image: .heicData(Data([0x11, 0x22, 0x33])),
+                pixelWidth: 800,
+                pixelHeight: 600,
+                textBlocks: [CapturedTextBlock(source: .ocr, text: "cold boot frame", confidence: 1.0)],
+                axQuality: .ocr
+            )
+        )
+        XCTAssertEqual(frameResult, 0)
+
+        let rawStaging = await ingest.stagingAudioFileURL(relativePath: "audio_mic_1.m4a")
+        let stagingAudio = try XCTUnwrap(rawStaging)
+        try Data([0x44, 0x55]).write(to: stagingAudio)
+        defer { try? FileManager.default.removeItem(at: stagingAudio) }
+        let audioResult = try await ingest.ingest(
+            AudioCaptureRecord(
+                timestamp: ts,
+                relativePath: "audio_mic_1.m4a",
+                durationSec: 2.0,
+                channel: "mic",
+                bytes: 2
+            ),
+            sourceFileURL: stagingAudio
+        )
+        XCTAssertEqual(audioResult, 0)
+
+        let coldCounts = await spool.counts()
+        XCTAssertEqual(coldCounts, OverflowSpoolCounts(frames: 1, audio: 1, calls: 0))
+
+        // Simulate volume mount: attach primary DB + StorageManager and drain.
+        let primaryDir = rootDir.appendingPathComponent("primary", isDirectory: true)
+        let mediaDir = primaryDir.appendingPathComponent("media", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        let db = try ZBSEyeDatabase(path: primaryDir.appendingPathComponent("zbseye.sqlite").path)
+        let storage = try StorageManager(mediaDirectory: mediaDir)
+
+        await stateBox.setOffline(false)
+        await ingest.attachPrimary(db: db, storage: storage)
+        let useSpoolAfterAttach = await ingest.shouldUseOverflowSpool()
+        XCTAssertFalse(useSpoolAfterAttach)
+
+        let drainer = OverflowSpoolDrainer()
+        let drainReport = try await drainer.drain(spool: spool, db: db, storage: storage)
+        XCTAssertEqual(drainReport.framesCommitted, 1)
+        XCTAssertEqual(drainReport.audioCommitted, 1)
+        let emptyCounts = await spool.counts()
+        XCTAssertEqual(emptyCounts.total, 0)
+
+        // Direct live writes now land directly in primary DB, and replayed coverage interval is closed.
+        let directId = try await ingest.ingest(
+            ScreenCaptureRecord(
+                timestamp: ts.addingTimeInterval(5),
+                bundleId: "com.apple.Terminal",
+                appName: "Terminal",
+                windowTitle: "online-direct",
+                browserURL: nil,
+                monitorId: "display-1",
+                image: .none,
+                pixelWidth: 800,
+                pixelHeight: 600,
+                textBlocks: [CapturedTextBlock(source: .ocr, text: "online frame", confidence: 1.0)],
+                axQuality: .ocr
+            )
+        )
+        XCTAssertGreaterThan(directId, 0)
+
+        let verification = try await db.pool.read { database -> (Int, Int, Int) in
+            let frames = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM screen_captures") ?? 0
+            let audio = try Int.fetchOne(database, sql: "SELECT COUNT(*) FROM audio_captures") ?? 0
+            let closedIntervals = try Int.fetchOne(
+                database,
+                sql: "SELECT COUNT(*) FROM capture_coverage_intervals WHERE episode_id = 'ep-cold-1' AND end_ms = 1797500005000"
+            ) ?? 0
+            return (frames, audio, closedIntervals)
+        }
+        XCTAssertEqual(verification.0, 2)
+        XCTAssertEqual(verification.1, 1)
+        XCTAssertEqual(verification.2, 1)
+    }
+
+    @MainActor
+    func testColdStartCallRecordingStoreOperatesOverflowCallsWithoutCoordinator() async throws {
+        let store = CallRecordingStore()
+        var startedKeys: [String] = []
+        var endedDispositions: [SealedCallEndDisposition] = []
+
+        store.isStorageSpoolingLocally = { true }
+        store.requestedMode = { .audio }
+        store.requestedSourcesForMode = { _ in CallSourceSelection(me: true, system: true) }
+        store.admissionAllowed = { true }
+        store.automaticStartAdmissionAllowed = { true }
+        store.startOverflowCall = { requested, mode, key, _ in
+            startedKeys.append(key)
+            return CallCoordinatorSnapshot(
+                phase: .recording,
+                callID: -1,
+                me: requested.me ? .recording : .disabled,
+                system: requested.system ? .recording : .disabled,
+                bookmarkCount: 0,
+                stopReason: nil,
+                recordingMode: mode,
+                video: .disabled
+            )
+        }
+        store.endOverflowCall = { disposition in
+            endedDispositions.append(disposition)
+            if case .rejectAutomatic = disposition {
+                return .idle
+            }
+            return CallCoordinatorSnapshot(
+                phase: .pendingTranscription,
+                callID: -1,
+                me: .recording,
+                system: .recording,
+                bookmarkCount: 0,
+                stopReason: disposition.stopReason,
+                recordingMode: .audio,
+                video: .disabled
+            )
+        }
+
+        let startResult = await store.startAutomatic(idempotencyKey: "cold-auto-1", ownerBundleID: "us.zoom.xos")
+        XCTAssertEqual(startResult.snapshot?.callID, -1)
+        XCTAssertTrue(store.isActive)
+        XCTAssertEqual(startedKeys, ["cold-auto-1"])
+
+        let finished = await store.finishAutomaticAndWait(reason: .automatic)
+        XCTAssertEqual(finished?.phase, .pendingTranscription)
+        XCTAssertFalse(store.isActive)
+        XCTAssertEqual(endedDispositions, [.finish(.automatic)])
+
+        // Verify false-call rejection also works while coordinator is nil.
+        let secondStart = await store.startAutomatic(idempotencyKey: "cold-auto-2", ownerBundleID: "us.zoom.xos")
+        XCTAssertEqual(secondStart.snapshot?.callID, -1)
+        XCTAssertEqual(store.automaticRejectionCandidateCallID(), -1)
+        let rejectionReq = try XCTUnwrap(store.requestAutomaticRejection(preflight: { true }))
+        let rejectedID = await store.rejectAutomaticAndWait(request: rejectionReq)
+        XCTAssertEqual(rejectedID, -1)
+        XCTAssertEqual(store.snapshot, .idle)
+    }
+
+    func testDiskImageMountRecoveryParsesAttachedUnmountedSparsebundleAndVolumeNames() throws {
+        XCTAssertEqual(
+            DiskImageMountRecovery.extractVolumeName(fromConfiguredRootPath: "/Volumes/ZBS Private Storage/ZBS Eye"),
+            "ZBS Private Storage"
+        )
+        XCTAssertNil(DiskImageMountRecovery.extractVolumeName(fromConfiguredRootPath: "/Users/test/ZBS Eye"))
+
+        let hdiPlist: [String: Any] = [
+            "images": [
+                [
+                    "image-path": "/Volumes/Celeste/ZBS Private Storage.sparsebundle",
+                    "system-entities": [
+                        ["dev-entry": "/dev/disk6", "content-hint": "GUID_partition_scheme"],
+                        ["dev-entry": "/dev/disk6s1", "content-hint": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"],
+                        ["dev-entry": "/dev/disk6s2", "content-hint": "7C3457EF-0000-11AA-AA11-00306543ECAC"],
+                        ["dev-entry": "/dev/disk7", "content-hint": "EF57347C-0000-11AA-AA11-00306543ECAC"],
+                        ["dev-entry": "/dev/disk7s1", "content-hint": "41504653-0000-11AA-AA11-00306543ECAC"],
+                    ],
+                ],
+            ],
+        ]
+        let hdiData = try PropertyListSerialization.data(fromPropertyList: hdiPlist, format: .xml, options: 0)
+        let parsedImages = DiskImageMountRecovery.parseHdiutilInfoPlist(hdiData)
+        XCTAssertEqual(parsedImages.count, 1)
+        XCTAssertEqual(parsedImages[0].imagePath, "/Volumes/Celeste/ZBS Private Storage.sparsebundle")
+        XCTAssertEqual(parsedImages[0].rootDeviceIdentifier, "disk6")
+        XCTAssertEqual(parsedImages[0].unmountedDeviceIdentifiers, ["disk7s1"])
+        XCTAssertTrue(parsedImages[0].mountedPaths.isEmpty)
+
+        let imageURL = URL(fileURLWithPath: "/Volumes/Celeste/ZBS Private Storage.sparsebundle")
+        XCTAssertEqual(
+            DiskImageMountRecovery.rootDevicesToDetachBeforeInteractiveOpen(
+                candidates: parsedImages,
+                imageURL: imageURL
+            ),
+            ["disk6"]
+        )
+
+        let mountedCandidate = AttachedDiskImageCandidate(
+            imagePath: "/Volumes/Celeste/ZBS Private Storage.sparsebundle",
+            rootDeviceIdentifier: "disk6",
+            unmountedDeviceIdentifiers: [],
+            mountedPaths: ["/Volumes/ZBS Private Storage"]
+        )
+        XCTAssertTrue(
+            DiskImageMountRecovery.rootDevicesToDetachBeforeInteractiveOpen(
+                candidates: [mountedCandidate],
+                imageURL: imageURL
+            ).isEmpty
+        )
+
+        let diskutilPlist: [String: Any] = [
+            "DeviceIdentifier": "disk7s1",
+            "VolumeName": "ZBS Private Storage",
+            "Locked": false,
+        ]
+        let diskutilData = try PropertyListSerialization.data(fromPropertyList: diskutilPlist, format: .xml, options: 0)
+        let inspection = try XCTUnwrap(DiskImageMountRecovery.parseDiskutilInfoPlist(diskutilData))
+        XCTAssertEqual(inspection.deviceIdentifier, "disk7s1")
+        XCTAssertEqual(inspection.volumeName, "ZBS Private Storage")
+        XCTAssertFalse(inspection.isMounted)
+        XCTAssertFalse(inspection.isLocked)
+    }
+
+    func testOverflowCallRejectionErasesSpoolCallDirectoryCompletely() async throws {
+        let rootDir = try makeTempDir("overflow-call-reject")
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let spool = try OverflowSpoolStore(
+            rootURL: rootDir.appendingPathComponent("spool", isDirectory: true),
+            maxSpoolBytesOverride: 512 * 1024 * 1024,
+            internalReserveBytes: 0,
+            criticalFloorBytes: 0,
+            availableBytesProvider: { 10 * 1024 * 1024 * 1024 }
+        )
+        let session = try await OverflowCallSession(
+            spool: spool,
+            idempotencyKey: "false-call-1",
+            startedAtMs: 1_797_600_000_000,
+            ownerBundleID: "us.zoom.xos",
+            ownerAppName: "zoom.us",
+            recordingMode: .audio,
+            meRequested: true,
+            systemRequested: true
+        )
+        let uuid = session.spoolCallUUID
+        _ = try await session.finish(
+            endedAtMs: 1_797_600_003_000,
+            stopReason: "automatic_rejected",
+            interrupted: true
+        )
+        let dir = try await spool.callDirectory(for: uuid)
+        await spool.removeCallDirectory(dir)
+
+        let counts = await spool.counts()
+        XCTAssertEqual(counts.calls, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.path))
+    }
 }

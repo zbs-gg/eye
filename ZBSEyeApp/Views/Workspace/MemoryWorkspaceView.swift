@@ -53,6 +53,8 @@ struct MemoryWorkspaceView: View {
             case .calls:
                 if let store = env.callsLibrary {
                     CallsLibraryView(store: store)
+                } else if env.isColdSpoolWaitingForPrimaryStorage {
+                    OfflineSpoolUnavailableView()
                 } else if let err = env.dataError {
                     ContentUnavailableView(
                         "Calls unavailable",

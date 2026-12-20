@@ -11,6 +11,12 @@ struct AskView: View {
         Group {
             if let store = env.ask {
                 AskBody(store: store)
+            } else if env.isColdSpoolWaitingForPrimaryStorage {
+                OfflineSpoolUnavailableView()
+            } else if let err = env.dataError {
+                ContentUnavailableView("Memory unavailable",
+                                       systemImage: "exclamationmark.triangle",
+                                       description: Text(err))
             } else {
                 ContentUnavailableView("Initializing…", systemImage: "questionmark.bubble")
             }

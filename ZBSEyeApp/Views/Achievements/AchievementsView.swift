@@ -135,6 +135,8 @@ struct AchievementsView: View {
         Group {
             if let store = env.achievements {
                 AchievementsGallery(store: store)
+            } else if env.isColdSpoolWaitingForPrimaryStorage {
+                OfflineSpoolUnavailableView()
             } else if let err = env.dataError {
                 ContentUnavailableView {
                     Label("Memory unavailable", systemImage: "exclamationmark.triangle.fill")

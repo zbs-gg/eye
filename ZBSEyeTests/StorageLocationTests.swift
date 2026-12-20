@@ -43,4 +43,19 @@ final class StorageLocationTests: XCTestCase {
             )
         }
     }
+
+    func testDisplayPathAndIsRelocatedStayHonestWhenConfiguredVolumeIsOffline() throws {
+        let name = "StorageLocationTests.offline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        XCTAssertFalse(StorageLocation.isRelocated(defaults: defaults))
+
+        let offlinePath = "/Volumes/ZBS Private Storage-\(UUID().uuidString)/ZBS Eye"
+        defaults.set(offlinePath, forKey: StorageLocation.pathKey)
+
+        XCTAssertTrue(StorageLocation.isRelocated(defaults: defaults))
+        XCTAssertEqual(StorageLocation.displayPath(defaults: defaults), offlinePath)
+    }
 }

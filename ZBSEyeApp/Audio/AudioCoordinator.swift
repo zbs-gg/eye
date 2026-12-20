@@ -60,7 +60,7 @@ final class AudioCoordinator {
     }
 
     init(
-        storage: StorageManager,
+        storage: StorageManager?,
         ingest: IngestService,
         config: AudioConfig = AudioConfig(),
         healthController: CaptureHealthController? = nil
@@ -84,6 +84,11 @@ final class AudioCoordinator {
         systemEngine.onStreamStopped = { [weak self] in
             Task { @MainActor in self?.systemAudioDidStop() }
         }
+    }
+
+    func attachPrimaryStorage(_ storage: StorageManager) async {
+        await micPipeline.attachPrimaryStorage(storage)
+        await systemPipeline.attachPrimaryStorage(storage)
     }
 
     /// Restart a leg after the engine dies. NOT terminal: the budget (5/min) quenches restart storms,

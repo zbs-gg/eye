@@ -22,6 +22,8 @@ struct ActivitiesView: View {
                         await store.load()
                         await env.achievements?.refresh()
                     }
+            } else if env.isColdSpoolWaitingForPrimaryStorage {
+                OfflineSpoolUnavailableView()
             } else if let err = env.dataError {
                 ContentUnavailableView("Database error",
                                        systemImage: "exclamationmark.triangle",

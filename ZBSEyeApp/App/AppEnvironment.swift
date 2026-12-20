@@ -98,6 +98,26 @@ final class AppEnvironment {
     let workspace = WorkspaceStore()
     private(set) var captureHealth = CaptureHealthReducer(nowMs: 0).snapshot
     private(set) var storageResilience = StorageResilienceSnapshot.online
+    private(set) var availableDiskImageToMount: URL?
+
+    var targetVolumeDisplayName: String? {
+        guard let path = storageResilience.configuredRootPath
+                ?? UserDefaults.standard.string(forKey: StorageLocation.pathKey) else {
+            return nil
+        }
+        return DiskImageMountRecovery.extractVolumeName(fromConfiguredRootPath: path)
+    }
+
+    var isColdSpoolWaitingForPrimaryStorage: Bool {
+        db == nil && coldSpoolBootstrapped && storageResilience.canRecordLocally
+    }
+
+    var reconnectStorageActionLabel: String {
+        if availableDiskImageToMount != nil, let name = targetVolumeDisplayName {
+            return String(localized: "Mount \"\(name)\"")
+        }
+        return String(localized: "Reconnect Storage")
+    }
     private(set) var automaticCallBanner: AutomaticCallBannerState? {
         didSet { automaticCallBannerDidChange(from: oldValue) }
     }
@@ -309,6 +329,10 @@ final class AppEnvironment {
     @ObservationIgnored private var vectorBackfill: VectorBackfill?
     @ObservationIgnored private var preBootstrapWatchTask: Task<Void, Never>?
     @ObservationIgnored private var preBootstrapMountObserver: NSObjectProtocol?
+    @ObservationIgnored private var coldSpoolBootstrapped = false
+    @ObservationIgnored private var cleanShutdownObserverInstalled = false
+    @ObservationIgnored private var sharedBrowserContentStore: BrowserContentStore?
+    @ObservationIgnored private var sharedSCKResourceCoordinator: SCKResourceCoordinator?
     private let bootstrapGate = AppBootstrapGate()
     private(set) var achievements: AchievementStore?
 
@@ -516,7 +540,7 @@ final class AppEnvironment {
         coordinator: CaptureCoordinator,
         audio: AudioCoordinator,
         ingest: IngestService,
-        database: ZBSEyeDatabase
+        databaseProvider: @escaping @MainActor () -> ZBSEyeDatabase?
     ) {
         switch effect {
         case .openCoverage(let open):
@@ -529,6 +553,7 @@ final class AppEnvironment {
                         let inserted = try await ingest.openCaptureCoverage(open)
                         durable = inserted
                         if !inserted,
+                           let database = databaseProvider(),
                            case .available(let intervals) = try await CaptureCoverageQuery(
                             database: database
                            ).openIntervals() {
@@ -713,62 +738,75 @@ final class AppEnvironment {
     }
 
     private func bootstrapOnce() async {
+        guard db == nil else { return }
         ZBSEyeHTTPServer.log("bootstrap: begin")
-        automaticCallSessionGate = CaptureSessionPolicy.startupGate(
-            sessionLockedNow: CaptureSessionPolicy.currentSessionLocked()
-        )
-        calls.admissionAllowed = { [weak self] in
-            guard let self else { return false }
-            return !self.isCallLifecycleAdmissionClosed
-                && CaptureSessionPolicy.currentSessionLocked() == false
-        }
-        rewards.applyAppIcon()   // the chosen alternate app icon (dock) — apply on startup
-        // Crash marker: if the clean-exit flag wasn't set on the previous launch → the session died
-        // incorrectly (kill/crash/kernel panic). Visible in Console.app for remote diagnostics.
-        let cleanKey = "zbseye.cleanShutdown"
-        if UserDefaults.standard.object(forKey: cleanKey) != nil,
-           !UserDefaults.standard.bool(forKey: cleanKey) {
-            Log.app.error("previous session ended INCORRECTLY (crash/kill) — check for gaps in history")
-            ZBSEyeHTTPServer.log("CRASH-MARKER: previous session ended incorrectly (crash/kill)")
-        }
-        UserDefaults.standard.set(false, forKey: cleanKey)
-        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
-                                               object: nil, queue: .main) { _ in
-            UserDefaults.standard.set(true, forKey: cleanKey)
+        if !coldSpoolBootstrapped {
+            automaticCallSessionGate = CaptureSessionPolicy.startupGate(
+                sessionLockedNow: CaptureSessionPolicy.currentSessionLocked()
+            )
+            calls.admissionAllowed = { [weak self] in
+                guard let self else { return false }
+                return !self.isCallLifecycleAdmissionClosed
+                    && CaptureSessionPolicy.currentSessionLocked() == false
+            }
+            rewards.applyAppIcon()   // the chosen alternate app icon (dock) — apply on startup
+            // Crash marker: if the clean-exit flag wasn't set on the previous launch → the session died
+            // incorrectly (kill/crash/kernel panic). Visible in Console.app for remote diagnostics.
+            let cleanKey = "zbseye.cleanShutdown"
+            if UserDefaults.standard.object(forKey: cleanKey) != nil,
+               !UserDefaults.standard.bool(forKey: cleanKey) {
+                Log.app.error("previous session ended INCORRECTLY (crash/kill) — check for gaps in history")
+                ZBSEyeHTTPServer.log("CRASH-MARKER: previous session ended incorrectly (crash/kill)")
+            }
+            UserDefaults.standard.set(false, forKey: cleanKey)
+            if !cleanShutdownObserverInstalled {
+                cleanShutdownObserverInstalled = true
+                NotificationCenter.default.addObserver(
+                    forName: NSApplication.willTerminateNotification,
+                    object: nil,
+                    queue: .main
+                ) { _ in
+                    UserDefaults.standard.set(true, forKey: cleanKey)
+                }
+            }
         }
         await permissions.refreshAll()
-        // ANTI-SPLIT-BRAIN: if the data was moved to a volume that's currently unavailable — DON'T start
-        // on legacy "from scratch" (otherwise empty history + a split of new frames). Ask to connect and restart.
-        if let missing = StorageLocation.unavailableConfiguredPath() {
-            self.dataError = "Data folder unavailable: \(missing). Connect the disk/volume and ZBS Eye will "
-                + "reconnect automatically — recording is paused so memory isn't split in two."
-            self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: missing)
-            self.storageResilience = self.storageResilienceReducer.reduce(
-                .reconnectFailed(canSpoolLocally: false, error: "Data folder unavailable: \(missing)"),
-                at: Self.epochMs()
+        if let initialMissing = StorageLocation.unavailableConfiguredPath(resolveBookmark: true) {
+            let storedImage = UserDefaults.standard.string(forKey: StorageLocation.diskImagePathKey)
+            _ = await DiskImageMountRecovery.trySilentMountAttachedUnlockedVolume(
+                configuredRootPath: initialMissing,
+                storedDiskImagePath: storedImage
             )
-            installPreBootstrapMountWatcher()
-            ZBSEyeHTTPServer.log("data_root_unavailable: bootstrap deferred (anti-split-brain)")
+        }
+        // ANTI-SPLIT-BRAIN + COLD-START SPOOL: when the configured volume is offline at launch,
+        // never create a split database in legacy Application Support — buffer new screen moments,
+        // audio, and calls into the target-bound local overflow spool and promote live on mount.
+        if let missing = StorageLocation.unavailableConfiguredPath(resolveBookmark: true) {
+            await bootstrapColdSpoolCoreIfNeeded(missingRootPath: missing)
             return
         }
-        preBootstrapWatchTask?.cancel()
-        preBootstrapWatchTask = nil
-        if let observer = preBootstrapMountObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            preBootstrapMountObserver = nil
-        }
-        self.dataError = nil
+        var displacedColdSpool: OverflowSpoolStore?
+        var promotedDataRoot: URL?
         do {
             let resolvedDataRoot = try StorageLocation.requireAvailableDataRoot()
                 .resolvingSymlinksInPath()
                 .standardizedFileURL
+            promotedDataRoot = resolvedDataRoot
             self.configuredDataRootURL = resolvedDataRoot
-            self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: resolvedDataRoot.path)
-            self.storageResilience = self.storageResilienceReducer.snapshot
-            let overflowSpool = try OverflowSpoolStore(
-                rootURL: StorageLocation.overflowSpoolDirectory(forTargetRoot: resolvedDataRoot)
-            )
-            self.overflowSpool = overflowSpool
+            if !coldSpoolBootstrapped {
+                self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: resolvedDataRoot.path)
+                self.storageResilience = self.storageResilienceReducer.snapshot
+            }
+            let expectedSpoolRoot = StorageLocation.overflowSpoolDirectory(forTargetRoot: resolvedDataRoot)
+            let overflowSpool: OverflowSpoolStore
+            if let existingSpool = self.overflowSpool,
+               existingSpool.rootURL == expectedSpoolRoot.standardizedFileURL {
+                overflowSpool = existingSpool
+            } else {
+                displacedColdSpool = self.overflowSpool
+                overflowSpool = try OverflowSpoolStore(rootURL: expectedSpoolRoot)
+                self.overflowSpool = overflowSpool
+            }
             self.dataRootProcessLock = try StorageRelocationProcessLock(
                 dataRoot: resolvedDataRoot
             )
@@ -776,6 +814,9 @@ final class AppEnvironment {
             self.storage = storage
             let db = try ZBSEyeDatabase(path: ZBSEyeDatabase.defaultURL().path)
             self.db = db
+            Task {
+                await DiskImageMountRecovery.recordBackingImagePathIfMounted(forDataRoot: resolvedDataRoot)
+            }
             let lastScreenMs = try await db.pool.read { database in
                 try Int64.fetchOne(database, sql: "SELECT ts FROM screen_captures ORDER BY ts DESC LIMIT 1")
             }
@@ -999,21 +1040,14 @@ final class AppEnvironment {
             ZBSEyeHTTPServer.log("bootstrap: db ok")
             self.database = db
             // Ingest does NOT embed anymore (that kept the e5 model resident 24/7 and burned CPU per capture).
-            let ingestService = IngestService(
-                db: db,
-                storage: storage,
-                overflowSpool: overflowSpool,
-                shouldSpoolLocally: { [weak self] in
-                    await MainActor.run {
-                        guard let self else { return false }
-                        return self.storageResilience.shouldSpoolNewWritesLocally
-                    }
-                },
-                onStorageIOError: { [weak self] error in
-                    await self?.handleStorageDisconnect(reason: String(describing: error))
-                }
-            )
-            self.ingest = ingestService
+            let ingestService: IngestService
+            if let existingIngest = self.ingest {
+                await existingIngest.attachPrimary(db: db, storage: storage)
+                ingestService = existingIngest
+            } else {
+                ingestService = makeIngestService(db: db, storage: storage, overflowSpool: overflowSpool)
+                self.ingest = ingestService
+            }
             let callRepository = CallRepository(database: db)
             self.callRepository = callRepository
             let callAudioHelperClient = CallAudioHelperClient()
@@ -1261,10 +1295,6 @@ final class AppEnvironment {
             )
             self.retention = retention
 
-            // The extension writes only fresh rendered DOM into this in-memory
-            // store; the capture loop consumes it before AX/OCR.
-            let browserContent = BrowserContentStore()
-
             let openCoverage: [CaptureCoverageInterval]
             switch try await CaptureCoverageQuery(database: db).openIntervals() {
             case .available(let intervals):
@@ -1272,126 +1302,15 @@ final class AppEnvironment {
             case .metadataUnavailable:
                 openCoverage = []
             }
-            let screenPermission = Self.capturePermission(
-                from: permissions.snapshot.screenRecording
-            )
-            let captureHealthController = CaptureHealthController(
-                nowMs: Self.epochMs(),
-                intent: CaptureIntent(
-                    screenEnabled: recording.wantsRecording,
-                    systemAudioEnabled: recording.wantsRecording
-                        && audioSettings.audioShouldCapture()
-                        && audioSettings.recordSystemAudio
-                ),
-                permissions: [
-                    .screen: screenPermission,
-                    .systemAudio: .granted,
-                ],
-                openIntervals: openCoverage
-            )
-            self.captureHealthController = captureHealthController
-            // Timeline and Call-video ScreenCaptureKit operations share one
-            // FIFO owner. System audio is independent Core Audio capture.
-            let sckResourceCoordinator = SCKResourceCoordinator()
-            captureHealthController.setSnapshotSink { [weak self] snapshot in
-                self?.captureHealth = snapshot
-            }
-            lastAutomaticCallPermissionAvailability = AutomaticCallPermissionAvailability(
-                permissions.snapshot
-            )
-            permissions.onSnapshotChanged = { [weak self, weak captureHealthController] snapshot in
-                let availability = AutomaticCallPermissionAvailability(snapshot)
-                if let self,
-                   self.lastAutomaticCallPermissionAvailability != availability {
-                    self.lastAutomaticCallPermissionAvailability = availability
-                    let isClosed = !CallRecordingAdmissionPolicy.allowsAutomaticCallStart(
-                        mode: self.audioSettings.callRecordingMode,
-                        microphoneAvailable: availability.microphone,
-                        systemAudioAvailable: availability.systemAudio
-                    )
-                    self.calls.automaticStartAdmissionChanged(isClosed: isClosed)
-                }
-                let permission = Self.capturePermission(from: snapshot.screenRecording)
-                captureHealthController?.setPermission(
-                    permission,
-                    for: .screen,
-                    nowMs: Self.epochMs()
-                )
-                Task { [weak detector = self?.meetingDetector] in
-                    await detector?.automaticCallAdmissionDidChange()
-                }
-            }
-
-            // Capture loop (the heart). Starts on toggle in RecordingStore.
-            let coordinator = CaptureCoordinator(
-                ingest: ingestService,
-                browserContent: browserContent,
-                healthController: captureHealthController,
-                resourceCoordinator: sckResourceCoordinator
-            )
-            coordinator.onFrame = { [weak self, weak rec = recording] capturedAt in
-                rec?.noteFrame(at: capturedAt)
-                Task { @MainActor [weak self] in
-                    await self?.timelineStore?.noteFrameAvailable(at: capturedAt)
-                }
-            }
-            // The independent disk monitor owns transitions. This cycle gate is
-            // only a final admission check while an asynchronous drain settles.
-            coordinator.diskOK = { [weak self] in
-                guard let self else { return false }
-                return !self.recording.lowDiskPaused
-            }
-            coordinator.isIgnoredApp = { [weak self] in self?.privacy.isIgnored($0) ?? false }
-            coordinator.ignoredBundleIds = { [weak self] in Set(self?.privacy.ignoredBundleIds ?? []) }
-            privacy.onIgnoredBundleIdsChanged = { [weak coordinator] in
-                coordinator?.privacyExclusionsDidChange()
-            }
-            recording.coordinator = coordinator
-            // Honest recording: won't start without the critical permissions (instead of a false green dot).
-            recording.canCapture = { [weak self] in self?.permissions.allCriticalGranted ?? false }
-            recording.blockedHint = {
-                return "No permissions (Screen Recording + Accessibility). Recording turns on automatically once granted; click again to cancel"
-            }
-
-            // Audio recording + on-device transcription (step 10). Gate — transcription on + mic granted.
-            let audioCoordinator = AudioCoordinator(
+            let core = await ensureCaptureAudioAndCallDetectionCore(
+                ingestService: ingestService,
                 storage: storage,
-                ingest: ingestService,
-                healthController: captureHealthController
+                openCoverage: openCoverage
             )
-            audioCoordinator.onSegment = { [weak rec = recording] in rec?.noteAudioChunk() }
-            recording.audio = audioCoordinator
-            // Gates for RECORDING audio (without the speech permission: raw audio is valuable on its own — you'll
-            // find it by time and play it back in the timeline; transcription is separate, when speech is available).
-            // The microphone and system audio each require their own macOS permission.
-            recording.micEnabled = { [weak self] in
-                guard let self else { return false }
-                return self.audioSettings.audioShouldCapture()   // mode/meeting/override gate
-                    && !self.recording.lowDiskPaused             // disk-guard gates audio too (not just screen)
-                    && self.permissions.snapshot.microphone == .granted
-                    && !self.calls.isActive
-            }
-            recording.systemEnabled = { [weak self] in
-                guard let self else { return false }
-                return self.audioSettings.audioShouldCapture()
-                    && self.audioSettings.recordSystemAudio
-                    && !self.recording.lowDiskPaused
-                    && !self.calls.isActive
-            }
-            self.audio = audioCoordinator
-            captureHealthController.setEffectSink { [weak self] effect in
-                self?.handleCaptureHealthEffect(
-                    effect,
-                    controller: captureHealthController,
-                    coordinator: coordinator,
-                    audio: audioCoordinator,
-                    ingest: ingestService,
-                    database: db
-                )
-            }
-            // Assign only after persistence effects are wired: a restored
-            // privacy pause may immediately close a hydrated open interval.
-            recording.healthController = captureHealthController
+            let browserContent = core.browserContent
+            let captureHealthController = core.healthController
+            let coordinator = core.coordinator
+            let audioCoordinator = core.audioCoordinator
             let localCallAudio = CallAudioControl(
                 startSession: { [weak self, weak audioCoordinator, weak coordinator]
                     request in
@@ -1641,63 +1560,7 @@ final class AppEnvironment {
                     await callAutomationDispatcher?.kick()
                 }
             )
-            coordinator.onNativeScreenshotYield = { [weak calls] in
-                calls?.nativeScreenshotRequested()
-            }
-            // Calls remain armed while Timeline is paused. Screenshot priority
-            // must therefore be observed for the app lifetime, not only while
-            // the Timeline capture loop happens to be running.
-            coordinator.startNativeScreenshotMonitoring()
-            calls.waitForNativeScreenshotRelease = { [weak coordinator] in
-                await coordinator?.waitForNativeScreenshotRelease()
-            }
-            calls.requestedMode = { [weak self] in
-                self?.audioSettings.callRecordingMode ?? .off
-            }
-            calls.requestedSourcesForMode = { mode in
-                // The background system-audio toggle protects the lightweight Timeline path.
-                // A confirmed/explicit call always requests both attributable legs; otherwise a user
-                // can unknowingly save only their own voice and the call recorder lies by omission.
-                return CallRecordingAdmissionPolicy.requestedSources(mode: mode)
-            }
-            calls.automaticStartAdmissionAllowed = { [weak self] in
-                guard let self else { return false }
-                return CallRecordingAdmissionPolicy.allowsAutomaticCallStart(
-                    mode: self.audioSettings.callRecordingMode,
-                    microphoneAvailable: self.permissions.snapshot.microphone == .granted,
-                    systemAudioAvailable: true
-                )
-            }
             calls.attach(callCoordinator)
-            calls.isStorageSpoolingLocally = { [weak self] in
-                guard let self else { return false }
-                return self.storageResilience.shouldSpoolNewWritesLocally
-            }
-            calls.ensureStorageReadyBeforeCall = { [weak self] in
-                await self?.reconnectStorageNow()
-            }
-            calls.startOverflowCall = { [weak self, weak audioCoordinator, weak coordinator]
-                requested, mode, idempotencyKey, ownerBundleID in
-                guard let self, let audioCoordinator else {
-                    throw CallCoordinatorError.noAvailableSource
-                }
-                return try await self.startDetachedOverflowCall(
-                    requested: requested,
-                    mode: mode,
-                    idempotencyKey: idempotencyKey,
-                    ownerBundleID: ownerBundleID,
-                    audioCoordinator: audioCoordinator,
-                    captureCoordinator: coordinator
-                )
-            }
-            calls.endOverflowCall = { [weak self, weak audioCoordinator, weak coordinator] disposition in
-                guard let self else { return .idle }
-                return try await self.endDetachedOverflowCall(
-                    disposition: disposition,
-                    audioCoordinator: audioCoordinator,
-                    captureCoordinator: coordinator
-                )
-            }
             if let helperSession,
                let resumed = try await callRepository.activeCallResumeState(
                 id: helperSession.callID
@@ -1742,80 +1605,7 @@ final class AppEnvironment {
                 )
                 calls.publishAdoptedSnapshot(adopted)
             }
-            audioSettings.onCallRecordingModeChanged = { [weak self, weak calls] mode in
-                guard let self else { return }
-                let audioIsDisabled = !mode.recordsAudio
-                if self.lastAutomaticCallAudioDisabled != audioIsDisabled {
-                    self.lastAutomaticCallAudioDisabled = audioIsDisabled
-                    calls?.automaticStartAdmissionChanged(isClosed: audioIsDisabled)
-                }
-                if audioIsDisabled {
-                    self.audio?.closeCallFrameAdmission()
-                    if let fingerprint = self.automaticCallFingerprint
-                        ?? self.claimedCallDetectorFingerprint {
-                        self.pendingAutomaticCallTemporarySuspension =
-                            AutomaticCallTemporarySuspension(
-                                kind: .audioDisabled,
-                                fingerprint: fingerprint
-                            )
-                    }
-                    if calls?.isActive == true || self.calls.snapshot.phase == .starting {
-                        Task { @MainActor [weak calls] in
-                            await calls?.endAndWait(reason: .privacy)
-                        }
-                    }
-                } else {
-                    if calls?.isActive == true || self.calls.snapshot.phase == .starting {
-                        calls?.setRecordingMode(mode)
-                    }
-                    self.resumeTemporarilySuspendedAutomaticCall(kind: .audioDisabled)
-                    Task { [weak detector = self.meetingDetector] in
-                        await detector?.automaticCallAdmissionDidChange()
-                    }
-                }
-            }
-            calls.onManualStartWhileActive = { [weak self] callID in
-                self?.claimAutomaticCall(callID: callID)
-            }
-            calls.onUserEndRequested = { [weak self] in
-                self?.handleUserRequestedCallEnd()
-            }
-            calls.onEndCompleted = { [weak self] reason, didFinish in
-                self?.handleCallEndCompleted(reason: reason, didFinish: didFinish)
-            }
-            // Clear the session-scoped manual audio override when recording truly stops (NOT on every
-            // syncAudio re-sync — that fires each meeting edge and would wipe the override).
-            recording.onSessionStop = { [weak self] in self?.audioSettings.clearManualOverride() }
-
-            // Every external CoreAudio input owner can start a local Call. Known surfaces add
-            // context, while the separate audio exclusion list is the only user-configured filter.
-            let detector = MeetingDetector(excludedBundleIDs: { @MainActor [weak self] in
-                Set(self?.audioSettings.autoCallExcludedBundleIDs ?? [])
-            })
-            self.meetingDetector = detector
-            calls.onEndWillPrepare = { [weak self, weak detector] _ in
-                guard let self,
-                      let fingerprint = self.automaticCallFingerprint
-                        ?? self.claimedCallDetectorFingerprint
-                else { return }
-                // Freeze the old owner set before audio/spool teardown can overlap a successor
-                // microphone owner. Otherwise a late B could be folded into A and tombstoned when
-                // Call Control, Don't record, or privacy finishes A.
-                self.callDetectionPolicy.reject(fingerprint: fingerprint)
-                _ = await detector?.suppressSession(fingerprint: fingerprint)
-            }
-            installMeetingDetectorWakeForwarding(detector)
-            audioSettings.onAutoCallExclusionsChanged = { [weak detector] _ in
-                Task { await detector?.autoCallExclusionsDidChange() }
-            }
-            self.meetingTask = Task { [weak self] in
-                for await evidence in await detector.start() {
-                    guard let self else { return }
-                    let decision = self.callDetectionPolicy.reduce(evidence)
-                    await self.handleCallDetection(decision, evidence: evidence)
-                    if self.recording.isCapturing { self.recording.syncAudio() }
-                }
-            }
+            self.callWatchdogTask?.cancel()
             self.callWatchdogTask = Task { [weak self, callCoordinator] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(30))
@@ -2103,14 +1893,52 @@ final class AppEnvironment {
                     }
                 }
             }
+
+            // Phase 2 promotion succeeded: retire pre-bootstrap mount watcher and transition
+            // storage resilience atomically now that IngestService and CallCoordinator are live.
+            preBootstrapWatchTask?.cancel()
+            preBootstrapWatchTask = nil
+            if let observer = preBootstrapMountObserver {
+                NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                preBootstrapMountObserver = nil
+            }
+            self.availableDiskImageToMount = nil
+            self.dataError = nil
+            self.storageResilienceReducer = StorageResilienceReducer(configuredRootPath: resolvedDataRoot.path)
+            self.storageResilience = self.storageResilienceReducer.snapshot
         } catch {
-            self.dataError = String(describing: error)
+            self.db = nil
+            self.database = nil
+            self.storage = nil
+            self.dataRootProcessLock = nil
+            if self.coldSpoolBootstrapped {
+                let canSpool = (await self.overflowSpool?.canAcceptWrites()) ?? false
+                self.storageResilience = self.storageResilienceReducer.reduce(
+                    .reconnectFailed(
+                        canSpoolLocally: canSpool,
+                        error: String(describing: error)
+                    ),
+                    at: Self.epochMs()
+                )
+                self.dataError = canSpool ? nil : String(describing: error)
+                self.installPreBootstrapMountWatcher()
+            } else {
+                self.dataError = String(describing: error)
+            }
             Log.app.error("bootstrap_failed")
             ZBSEyeHTTPServer.log("bootstrap_failed")
         }
 
-        if let resolvedRoot = configuredDataRootURL {
+        if let resolvedRoot = promotedDataRoot, db != nil {
             installStorageVolumeObservers(for: resolvedRoot)
+            if let displacedColdSpool, let db, let storage {
+                await displacedColdSpool.finalizeCrashedCalls(nowMs: Self.epochMs())
+                _ = try? await overflowDrainer.drain(
+                    spool: displacedColdSpool,
+                    db: db,
+                    storage: storage
+                )
+            }
             await overflowSpool?.finalizeCrashedCalls(nowMs: Self.epochMs())
             if let counts = await overflowSpool?.counts(), counts.total > 0 {
                 storageResilience = storageResilienceReducer.reduce(
@@ -2130,7 +1958,7 @@ final class AppEnvironment {
         // Cold-launch admission is evaluated before autostart. Disk monitoring
         // then continues independently of screen cycles, so audio-only capture
         // cannot outlive a low-disk transition.
-        if storage != nil {
+        if storage != nil || overflowSpool != nil {
             await evaluateDiskPressure()
             lowDiskTask?.cancel()
             lowDiskTask = Task { [weak self] in
@@ -2145,19 +1973,21 @@ final class AppEnvironment {
         recording.startIfWanted()
         // Watcher (4s): (1) autostart on late permission grant; (2) audio-gate drift — mic/speech granted
         // AFTER recording started / lowDisk changed → re-sync the legs (previously required restarting recording).
-        autostartTask = Task { [weak self] in
-            var prevGates: (mic: Bool, system: Bool)? = nil
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
-                guard let self else { return }
-                self.recording.startIfWanted()
-                if self.recording.isCapturing {
-                    // audio-gate drift (new permissions/settings/lowDisk) → re-sync the legs
-                    let gates = (self.recording.micEnabled(), self.recording.systemEnabled())
-                    if let prev = prevGates, prev != gates { self.recording.syncAudio() }
-                    prevGates = gates
-                } else {
-                    prevGates = nil
+        if autostartTask == nil {
+            autostartTask = Task { [weak self] in
+                var prevGates: (mic: Bool, system: Bool)? = nil
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(4))
+                    guard let self else { return }
+                    self.recording.startIfWanted()
+                    if self.recording.isCapturing {
+                        // audio-gate drift (new permissions/settings/lowDisk) → re-sync the legs
+                        let gates = (self.recording.micEnabled(), self.recording.systemEnabled())
+                        if let prev = prevGates, prev != gates { self.recording.syncAudio() }
+                        prevGates = gates
+                    } else {
+                        prevGates = nil
+                    }
                 }
             }
         }
@@ -3344,10 +3174,95 @@ final class AppEnvironment {
         guard !automaticCallRejectionInProgress else { return }
         guard automaticCallFinalizationCallID == nil else { return }
         guard let fingerprint = automaticCallFingerprint else { return }
-        guard let storage,
-              let callID = calls.automaticRejectionCandidateCallID(),
+        guard let callID = calls.automaticRejectionCandidateCallID(),
               automaticCallBanner?.callID == callID
         else {
+            calls.setExternalError(
+                String(localized: "The call is already finishing. Remove it from Calls when it appears.")
+            )
+            return
+        }
+
+        if callID == -1 {
+            automaticCallRejectionCallID = -1
+            automaticCallRejectionReceipt = nil
+            guard let rejectionRequest = calls.requestAutomaticRejection(
+                preflight: { @MainActor [weak self] in
+                    guard let self, self.automaticCallRejectionCallID == -1 else { return false }
+                    self.audio?.closeCallFrameAdmission()
+                    self.audioSettings.meetingActive = false
+                    self.callDetectionPolicy.reject(fingerprint: fingerprint)
+                    await self.meetingDetector?.suppressSession(fingerprint: fingerprint)
+                    self.automaticCallEndGraceTask?.cancel()
+                    self.automaticCallEndGraceTask = nil
+                    self.cancelAutomaticCallSavedBanner()
+                    return true
+                }
+            ),
+                  rejectionRequest.callID == -1
+            else {
+                clearAutomaticCallRejection(callID: -1)
+                calls.setExternalError(
+                    String(localized: "The call is already finishing. Remove it from Calls when it appears.")
+                )
+                return
+            }
+
+            automaticCallRejectionTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let rejectedCallID = await self.calls.rejectAutomaticAndWait(
+                    request: rejectionRequest
+                )
+                guard rejectedCallID == -1 else {
+                    self.clearAutomaticCallRejection(callID: -1)
+                    self.automaticCallRejectionTask = nil
+                    if AutomaticCallRejectionGraceRecovery.shouldRestartGrace(
+                        bannerPhase: self.automaticCallBanner?.phase,
+                        originalTimerExists: self.automaticCallEndGraceTask != nil
+                    ) {
+                        _ = self.automaticCallEndLifecycle.resume(
+                            callID: -1,
+                            fingerprint: fingerprint
+                        )
+                        self.scheduleDetectedCallEndGrace(
+                            callID: -1,
+                            fingerprint: fingerprint
+                        )
+                    }
+                    return
+                }
+                if let counts = await self.overflowSpool?.counts() {
+                    self.storageResilience = self.storageResilienceReducer.reduce(
+                        .spoolCountsUpdated(
+                            frames: counts.frames,
+                            audio: counts.audio,
+                            calls: counts.calls
+                        ),
+                        at: Self.epochMs()
+                    )
+                }
+                self.calls.setExternalError(nil)
+                if self.automaticCallBanner?.callID == -1 {
+                    self.automaticCallBanner = nil
+                }
+                if self.automaticCallFingerprint == fingerprint {
+                    self.automaticCallFingerprint = nil
+                }
+                if self.automaticCallFinalizationCallID == -1 {
+                    self.automaticCallFinalizationCallID = nil
+                }
+                self.automaticCallEndLifecycle.reset()
+                if self.pendingUserEndDetectorFingerprint == fingerprint {
+                    self.pendingUserEndDetectorFingerprint = nil
+                }
+                self.clearAutomaticCallRejection(callID: -1)
+                self.automaticCallRejectionTask = nil
+                self.reprobeDeferredAutomaticCallSuccessorIfReady()
+            }
+            return
+        }
+
+        guard let storage else {
             // The one join window has already sealed. Never make a late click look accepted:
             // this call remains available in Calls for an explicit permanent delete.
             calls.setExternalError(
@@ -3986,6 +3901,453 @@ final class AppEnvironment {
 
     // MARK: - Storage Resilience & Overflow Spool
 
+    private struct CaptureAudioCoreGraph {
+        let browserContent: BrowserContentStore
+        let healthController: CaptureHealthController
+        let coordinator: CaptureCoordinator
+        let audioCoordinator: AudioCoordinator
+    }
+
+    private func makeIngestService(
+        db: ZBSEyeDatabase?,
+        storage: StorageManager?,
+        overflowSpool: OverflowSpoolStore
+    ) -> IngestService {
+        IngestService(
+            db: db,
+            storage: storage,
+            overflowSpool: overflowSpool,
+            shouldSpoolLocally: { [weak self] in
+                await MainActor.run {
+                    guard let self else { return false }
+                    return self.db == nil || self.storageResilience.shouldSpoolNewWritesLocally
+                }
+            },
+            onSpoolCountsChanged: { [weak self] counts in
+                await MainActor.run {
+                    guard let self else { return }
+                    self.storageResilience = self.storageResilienceReducer.reduce(
+                        .spoolCountsUpdated(
+                            frames: counts.frames,
+                            audio: counts.audio,
+                            calls: counts.calls
+                        ),
+                        at: Self.epochMs()
+                    )
+                }
+            },
+            onStorageIOError: { [weak self] error in
+                await self?.handleStorageDisconnect(reason: String(describing: error))
+            }
+        )
+    }
+
+    private func ensureCaptureAudioAndCallDetectionCore(
+        ingestService: IngestService,
+        storage: StorageManager?,
+        openCoverage: [CaptureCoverageInterval]
+    ) async -> CaptureAudioCoreGraph {
+        if let browserContent = sharedBrowserContentStore,
+           let captureHealthController = self.captureHealthController,
+           let coordinator = recording.coordinator,
+           let audioCoordinator = self.audio {
+            if let storage {
+                await audioCoordinator.attachPrimaryStorage(storage)
+            }
+            return CaptureAudioCoreGraph(
+                browserContent: browserContent,
+                healthController: captureHealthController,
+                coordinator: coordinator,
+                audioCoordinator: audioCoordinator
+            )
+        }
+
+        let browserContent = BrowserContentStore()
+        self.sharedBrowserContentStore = browserContent
+        let screenPermission = Self.capturePermission(
+            from: permissions.snapshot.screenRecording
+        )
+        let captureHealthController = CaptureHealthController(
+            nowMs: Self.epochMs(),
+            intent: CaptureIntent(
+                screenEnabled: recording.wantsRecording,
+                systemAudioEnabled: recording.wantsRecording
+                    && audioSettings.audioShouldCapture()
+                    && audioSettings.recordSystemAudio
+            ),
+            permissions: [
+                .screen: screenPermission,
+                .systemAudio: .granted,
+            ],
+            openIntervals: openCoverage
+        )
+        self.captureHealthController = captureHealthController
+        let sckResourceCoordinator = SCKResourceCoordinator()
+        self.sharedSCKResourceCoordinator = sckResourceCoordinator
+        captureHealthController.setSnapshotSink { [weak self] snapshot in
+            self?.captureHealth = snapshot
+        }
+        lastAutomaticCallPermissionAvailability = AutomaticCallPermissionAvailability(
+            permissions.snapshot
+        )
+        permissions.onSnapshotChanged = { [weak self, weak captureHealthController] snapshot in
+            let availability = AutomaticCallPermissionAvailability(snapshot)
+            if let self,
+               self.lastAutomaticCallPermissionAvailability != availability {
+                self.lastAutomaticCallPermissionAvailability = availability
+                let isClosed = !CallRecordingAdmissionPolicy.allowsAutomaticCallStart(
+                    mode: self.audioSettings.callRecordingMode,
+                    microphoneAvailable: availability.microphone,
+                    systemAudioAvailable: availability.systemAudio
+                )
+                self.calls.automaticStartAdmissionChanged(isClosed: isClosed)
+            }
+            let permission = Self.capturePermission(from: snapshot.screenRecording)
+            captureHealthController?.setPermission(
+                permission,
+                for: .screen,
+                nowMs: Self.epochMs()
+            )
+            Task { [weak detector = self?.meetingDetector] in
+                await detector?.automaticCallAdmissionDidChange()
+            }
+        }
+
+        let coordinator = CaptureCoordinator(
+            ingest: ingestService,
+            browserContent: browserContent,
+            healthController: captureHealthController,
+            resourceCoordinator: sckResourceCoordinator
+        )
+        coordinator.onFrame = { [weak self, weak rec = recording] capturedAt in
+            rec?.noteFrame(at: capturedAt)
+            Task { @MainActor [weak self] in
+                await self?.timelineStore?.noteFrameAvailable(at: capturedAt)
+            }
+        }
+        coordinator.diskOK = { [weak self] in
+            guard let self else { return false }
+            return !self.recording.lowDiskPaused
+        }
+        coordinator.isIgnoredApp = { [weak self] in self?.privacy.isIgnored($0) ?? false }
+        coordinator.ignoredBundleIds = { [weak self] in Set(self?.privacy.ignoredBundleIds ?? []) }
+        privacy.onIgnoredBundleIdsChanged = { [weak coordinator] in
+            coordinator?.privacyExclusionsDidChange()
+        }
+        recording.coordinator = coordinator
+        recording.canCapture = { [weak self] in self?.permissions.allCriticalGranted ?? false }
+        recording.blockedHint = {
+            return "No permissions (Screen Recording + Accessibility). Recording turns on automatically once granted; click again to cancel"
+        }
+
+        let audioCoordinator = AudioCoordinator(
+            storage: storage,
+            ingest: ingestService,
+            healthController: captureHealthController
+        )
+        audioCoordinator.onSegment = { [weak rec = recording] in rec?.noteAudioChunk() }
+        recording.audio = audioCoordinator
+        recording.micEnabled = { [weak self] in
+            guard let self else { return false }
+            return self.audioSettings.audioShouldCapture()
+                && !self.recording.lowDiskPaused
+                && self.permissions.snapshot.microphone == .granted
+                && !self.calls.isActive
+        }
+        recording.systemEnabled = { [weak self] in
+            guard let self else { return false }
+            return self.audioSettings.audioShouldCapture()
+                && self.audioSettings.recordSystemAudio
+                && !self.recording.lowDiskPaused
+                && !self.calls.isActive
+        }
+        self.audio = audioCoordinator
+        captureHealthController.setEffectSink { [weak self] effect in
+            self?.handleCaptureHealthEffect(
+                effect,
+                controller: captureHealthController,
+                coordinator: coordinator,
+                audio: audioCoordinator,
+                ingest: ingestService,
+                databaseProvider: { [weak self] in self?.db }
+            )
+        }
+        recording.healthController = captureHealthController
+
+        coordinator.onNativeScreenshotYield = { [weak calls] in
+            calls?.nativeScreenshotRequested()
+        }
+        coordinator.startNativeScreenshotMonitoring()
+        calls.waitForNativeScreenshotRelease = { [weak coordinator] in
+            await coordinator?.waitForNativeScreenshotRelease()
+        }
+        calls.requestedMode = { [weak self] in
+            self?.audioSettings.callRecordingMode ?? .off
+        }
+        calls.requestedSourcesForMode = { mode in
+            return CallRecordingAdmissionPolicy.requestedSources(mode: mode)
+        }
+        calls.automaticStartAdmissionAllowed = { [weak self] in
+            guard let self else { return false }
+            return CallRecordingAdmissionPolicy.allowsAutomaticCallStart(
+                mode: self.audioSettings.callRecordingMode,
+                microphoneAvailable: self.permissions.snapshot.microphone == .granted,
+                systemAudioAvailable: true
+            )
+        }
+        calls.isStorageSpoolingLocally = { [weak self] in
+            guard let self else { return false }
+            return !self.calls.hasCoordinator
+                || self.db == nil
+                || self.storageResilience.shouldSpoolNewWritesLocally
+        }
+        calls.ensureStorageReadyBeforeCall = { [weak self] in
+            await self?.reconnectStorageNow(allowInteractiveMount: false)
+        }
+        calls.startOverflowCall = { [weak self, weak audioCoordinator, weak coordinator]
+            requested, mode, idempotencyKey, ownerBundleID in
+            guard let self, let audioCoordinator else {
+                throw CallCoordinatorError.noAvailableSource
+            }
+            return try await self.startDetachedOverflowCall(
+                requested: requested,
+                mode: mode,
+                idempotencyKey: idempotencyKey,
+                ownerBundleID: ownerBundleID,
+                audioCoordinator: audioCoordinator,
+                captureCoordinator: coordinator
+            )
+        }
+        calls.endOverflowCall = { [weak self, weak audioCoordinator, weak coordinator] disposition in
+            guard let self else { return .idle }
+            return try await self.endDetachedOverflowCall(
+                disposition: disposition,
+                audioCoordinator: audioCoordinator,
+                captureCoordinator: coordinator
+            )
+        }
+        audioSettings.onCallRecordingModeChanged = { [weak self, weak calls] mode in
+            guard let self else { return }
+            let audioIsDisabled = !mode.recordsAudio
+            if self.lastAutomaticCallAudioDisabled != audioIsDisabled {
+                self.lastAutomaticCallAudioDisabled = audioIsDisabled
+                calls?.automaticStartAdmissionChanged(isClosed: audioIsDisabled)
+            }
+            if audioIsDisabled {
+                self.audio?.closeCallFrameAdmission()
+                if let fingerprint = self.automaticCallFingerprint
+                    ?? self.claimedCallDetectorFingerprint {
+                    self.pendingAutomaticCallTemporarySuspension =
+                        AutomaticCallTemporarySuspension(
+                            kind: .audioDisabled,
+                            fingerprint: fingerprint
+                        )
+                }
+                if calls?.isActive == true || self.calls.snapshot.phase == .starting {
+                    Task { @MainActor [weak calls] in
+                        await calls?.endAndWait(reason: .privacy)
+                    }
+                }
+            } else {
+                if calls?.isActive == true || self.calls.snapshot.phase == .starting {
+                    calls?.setRecordingMode(mode)
+                }
+                self.resumeTemporarilySuspendedAutomaticCall(kind: .audioDisabled)
+                Task { [weak detector = self.meetingDetector] in
+                    await detector?.automaticCallAdmissionDidChange()
+                }
+            }
+        }
+        calls.onManualStartWhileActive = { [weak self] callID in
+            self?.claimAutomaticCall(callID: callID)
+        }
+        calls.onUserEndRequested = { [weak self] in
+            self?.handleUserRequestedCallEnd()
+        }
+        calls.onEndCompleted = { [weak self] reason, didFinish in
+            self?.handleCallEndCompleted(reason: reason, didFinish: didFinish)
+        }
+        recording.onSessionStop = { [weak self] in self?.audioSettings.clearManualOverride() }
+
+        let detector = MeetingDetector(excludedBundleIDs: { @MainActor [weak self] in
+            Set(self?.audioSettings.autoCallExcludedBundleIDs ?? [])
+        })
+        self.meetingDetector = detector
+        calls.onEndWillPrepare = { [weak self, weak detector] _ in
+            guard let self,
+                  let fingerprint = self.automaticCallFingerprint
+                    ?? self.claimedCallDetectorFingerprint
+            else { return }
+            self.callDetectionPolicy.reject(fingerprint: fingerprint)
+            _ = await detector?.suppressSession(fingerprint: fingerprint)
+        }
+        installMeetingDetectorWakeForwarding(detector)
+        audioSettings.onAutoCallExclusionsChanged = { [weak detector] _ in
+            Task { await detector?.autoCallExclusionsDidChange() }
+        }
+        self.meetingTask = Task { [weak self] in
+            for await evidence in await detector.start() {
+                guard let self else { return }
+                let decision = self.callDetectionPolicy.reduce(evidence)
+                await self.handleCallDetection(decision, evidence: evidence)
+                if self.recording.isCapturing { self.recording.syncAudio() }
+            }
+        }
+
+        return CaptureAudioCoreGraph(
+            browserContent: browserContent,
+            healthController: captureHealthController,
+            coordinator: coordinator,
+            audioCoordinator: audioCoordinator
+        )
+    }
+
+    private func bootstrapColdSpoolCoreIfNeeded(missingRootPath: String) async {
+        let storedImage = UserDefaults.standard.string(forKey: StorageLocation.diskImagePathKey)
+        availableDiskImageToMount = DiskImageMountRecovery.discoverBackingDiskImageURL(
+            configuredRootPath: missingRootPath,
+            storedDiskImagePath: storedImage
+        )
+        if coldSpoolBootstrapped {
+            if let counts = await overflowSpool?.counts() {
+                storageResilience = storageResilienceReducer.reduce(
+                    .spoolCountsUpdated(
+                        frames: counts.frames,
+                        audio: counts.audio,
+                        calls: counts.calls
+                    ),
+                    at: Self.epochMs()
+                )
+            }
+            installPreBootstrapMountWatcher()
+            return
+        }
+
+        let targetRoot = URL(fileURLWithPath: missingRootPath, isDirectory: true)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+        configuredDataRootURL = targetRoot
+
+        do {
+            let spool = try OverflowSpoolStore(
+                rootURL: StorageLocation.overflowSpoolDirectory(forTargetRoot: targetRoot)
+            )
+            overflowSpool = spool
+            await spool.finalizeCrashedCalls(nowMs: Self.epochMs())
+            let counts = await spool.counts()
+            let canSpool = await spool.canAcceptWrites()
+
+            storageResilienceReducer = StorageResilienceReducer(configuredRootPath: missingRootPath)
+            _ = storageResilienceReducer.reduce(
+                .reconnectFailed(
+                    canSpoolLocally: canSpool,
+                    error: "Data folder unavailable: \(missingRootPath)"
+                ),
+                at: Self.epochMs()
+            )
+            storageResilience = storageResilienceReducer.reduce(
+                .spoolCountsUpdated(
+                    frames: counts.frames,
+                    audio: counts.audio,
+                    calls: counts.calls
+                ),
+                at: Self.epochMs()
+            )
+            dataError = canSpool
+                ? nil
+                : "Data folder unavailable: \(missingRootPath), and internal disk space is critically low."
+
+            let ingestService = makeIngestService(db: nil, storage: nil, overflowSpool: spool)
+            self.ingest = ingestService
+            _ = await ensureCaptureAudioAndCallDetectionCore(
+                ingestService: ingestService,
+                storage: nil,
+                openCoverage: []
+            )
+
+            ZBSEyeAppDelegate.onTerminate = { [weak self] in
+                guard let self else { return true }
+                guard self.recordingTerminationRecoveryTask == nil else {
+                    return false
+                }
+                let lease = self.recording.acquireMaintenanceLease(.termination)
+                self.audio?.closeCallFrameAdmission()
+                self.calls.automaticStartAdmissionChanged(isClosed: true)
+                self.captureHealthController?.setSuspension(.maintenance, nowMs: Self.epochMs())
+                await self.drainCaptureCoveragePersistence()
+                let recordingPhase = await AppTerminationCriticalPhase.run(
+                    timeout: AppTerminationDeadlinePolicy.recordingDrain
+                ) {
+                    await self.calls.endAndWait(reason: .maintenance)
+                    let recordingDrain = await self.recording.pauseForMaintenanceAndDrain(
+                        lease: lease,
+                        waitForTranscription: false
+                    )
+                    _ = await self.ingest?.drain()
+                    return recordingDrain.capture.activeCycles == 0
+                        && recordingDrain.audio.activeLegs == 0
+                        && recordingDrain.audio.systemCaptureOutcome.isConfirmedStopped
+                }
+                guard AppTerminationCriticalPhase.acceptsTermination(recordingPhase) else {
+                    self.recoverRecordingAfterCancelledTermination(
+                        after: recordingPhase,
+                        lease: lease
+                    )
+                    return false
+                }
+                self.preBootstrapWatchTask?.cancel()
+                self.preBootstrapWatchTask = nil
+                return true
+            }
+
+            coldSpoolBootstrapped = true
+            permissions.startPolling()
+            await evaluateDiskPressure()
+            lowDiskTask?.cancel()
+            lowDiskTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled, let self else { return }
+                    await self.evaluateDiskPressure()
+                }
+            }
+            recording.startIfWanted()
+            if autostartTask == nil {
+                autostartTask = Task { [weak self] in
+                    var prevGates: (mic: Bool, system: Bool)? = nil
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .seconds(4))
+                        guard let self else { return }
+                        self.recording.startIfWanted()
+                        if self.recording.isCapturing {
+                            let gates = (self.recording.micEnabled(), self.recording.systemEnabled())
+                            if let prev = prevGates, prev != gates { self.recording.syncAudio() }
+                            prevGates = gates
+                        } else {
+                            prevGates = nil
+                        }
+                    }
+                }
+            }
+            installPreBootstrapMountWatcher()
+            ZBSEyeHTTPServer.log(
+                "data_root_unavailable: cold_spool_active canSpool=\(canSpool) pending=\(counts.total)"
+            )
+        } catch {
+            dataError = "Data folder unavailable: \(missingRootPath). (\(error.localizedDescription))"
+            storageResilienceReducer = StorageResilienceReducer(configuredRootPath: missingRootPath)
+            storageResilience = storageResilienceReducer.reduce(
+                .reconnectFailed(
+                    canSpoolLocally: false,
+                    error: "Data folder unavailable: \(missingRootPath)"
+                ),
+                at: Self.epochMs()
+            )
+            installPreBootstrapMountWatcher()
+            ZBSEyeHTTPServer.log("data_root_unavailable: cold_spool_failed")
+        }
+    }
+
     private func installPreBootstrapMountWatcher() {
         let center = NSWorkspace.shared.notificationCenter
         if let preBootstrapMountObserver {
@@ -3997,7 +4359,7 @@ final class AppEnvironment {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                await self?.retryBootstrapIfVolumeReturned()
+                await self?.retryBootstrapIfVolumeReturned(resolveBookmark: true)
             }
         }
         preBootstrapWatchTask?.cancel()
@@ -4008,7 +4370,7 @@ final class AppEnvironment {
                 let delayMs = StorageReconnectBackoffPolicy.delayMs(forAttempt: attempt)
                 try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, self.db == nil else { return }
-                if await self.retryBootstrapIfVolumeReturned() {
+                if await self.retryBootstrapIfVolumeReturned(resolveBookmark: false) {
                     return
                 }
                 attempt += 1
@@ -4017,9 +4379,24 @@ final class AppEnvironment {
     }
 
     @discardableResult
-    private func retryBootstrapIfVolumeReturned() async -> Bool {
-        guard db == nil, StorageLocation.unavailableConfiguredPath() == nil else { return false }
-        await bootstrapOnce()
+    private func retryBootstrapIfVolumeReturned(resolveBookmark: Bool) async -> Bool {
+        guard db == nil else { return true }
+        if let configuredPath = storageResilience.configuredRootPath
+            ?? UserDefaults.standard.string(forKey: StorageLocation.pathKey) {
+            let storedImage = UserDefaults.standard.string(forKey: StorageLocation.diskImagePathKey)
+            _ = await DiskImageMountRecovery.trySilentMountAttachedUnlockedVolume(
+                configuredRootPath: configuredPath,
+                storedDiskImagePath: storedImage
+            )
+            availableDiskImageToMount = DiskImageMountRecovery.discoverBackingDiskImageURL(
+                configuredRootPath: configuredPath,
+                storedDiskImagePath: storedImage
+            )
+        }
+        guard StorageLocation.unavailableConfiguredPath(resolveBookmark: resolveBookmark) == nil else {
+            return false
+        }
+        await bootstrap()
         return db != nil
     }
 
@@ -4150,9 +4527,28 @@ final class AppEnvironment {
         }
     }
 
-    func reconnectStorageNow() async {
+    func reconnectStorageNow(allowInteractiveMount: Bool = false) async {
+        let configuredPath = storageResilience.configuredRootPath
+            ?? configuredDataRootURL?.path
+            ?? UserDefaults.standard.string(forKey: StorageLocation.pathKey)
+        if let configuredPath {
+            let storedImage = UserDefaults.standard.string(forKey: StorageLocation.diskImagePathKey)
+            _ = await DiskImageMountRecovery.trySilentMountAttachedUnlockedVolume(
+                configuredRootPath: configuredPath,
+                storedDiskImagePath: storedImage
+            )
+            availableDiskImageToMount = DiskImageMountRecovery.discoverBackingDiskImageURL(
+                configuredRootPath: configuredPath,
+                storedDiskImagePath: storedImage
+            )
+            if allowInteractiveMount,
+               StorageLocation.unavailableConfiguredPath(resolveBookmark: true) != nil,
+               let imageURL = availableDiskImageToMount {
+                await DiskImageMountRecovery.prepareAndOpenDiskImageForInteractiveUnlock(imageURL)
+            }
+        }
         if db == nil {
-            _ = await retryBootstrapIfVolumeReturned()
+            _ = await retryBootstrapIfVolumeReturned(resolveBookmark: true)
             return
         }
         storageReconnectTask?.cancel()
@@ -4161,7 +4557,7 @@ final class AppEnvironment {
             .manualReconnectRequested,
             at: Self.epochMs()
         )
-        let ok = await attemptStorageReconnectOnce()
+        let ok = await attemptStorageReconnectOnce(resolveBookmark: true)
         if !ok {
             let canSpool = (await overflowSpool?.canAcceptWrites()) ?? false
             storageResilience = storageResilienceReducer.reduce(
@@ -4191,11 +4587,11 @@ final class AppEnvironment {
                     try? await Task.sleep(for: .milliseconds(delayMs))
                 }
                 guard !Task.isCancelled else { return }
-                if await self.attemptStorageReconnectOnce() {
+                if await self.attemptStorageReconnectOnce(resolveBookmark: false) {
                     return
                 }
                 let canSpool = (await self.overflowSpool?.canAcceptWrites()) ?? false
-                let reason = StorageLocation.unavailableConfiguredPath() != nil
+                let reason = StorageLocation.unavailableConfiguredPath(resolveBookmark: false) != nil
                     ? "External storage volume is disconnected"
                     : "Database handle requires reconnection"
                 self.storageResilience = self.storageResilienceReducer.reduce(
@@ -4218,20 +4614,31 @@ final class AppEnvironment {
         }
     }
 
-    private func attemptStorageReconnectOnce() async -> Bool {
+    private func attemptStorageReconnectOnce(resolveBookmark: Bool = true) async -> Bool {
         guard !storageReconnectAttemptInProgress,
               let db,
               let targetRoot = configuredDataRootURL else { return false }
         storageReconnectAttemptInProgress = true
         defer { storageReconnectAttemptInProgress = false }
 
-        guard StorageLocation.unavailableConfiguredPath() == nil,
+        let storedImage = UserDefaults.standard.string(forKey: StorageLocation.diskImagePathKey)
+        _ = await DiskImageMountRecovery.trySilentMountAttachedUnlockedVolume(
+            configuredRootPath: targetRoot.path,
+            storedDiskImagePath: storedImage
+        )
+        availableDiskImageToMount = DiskImageMountRecovery.discoverBackingDiskImageURL(
+            configuredRootPath: targetRoot.path,
+            storedDiskImagePath: storedImage
+        )
+
+        guard StorageLocation.unavailableConfiguredPath(resolveBookmark: resolveBookmark) == nil,
               let resolved = try? StorageLocation.requireAvailableDataRoot()
                 .resolvingSymlinksInPath()
                 .standardizedFileURL,
               resolved == targetRoot else {
             return false
         }
+        availableDiskImageToMount = nil
         do {
             if dataRootProcessLock == nil {
                 dataRootProcessLock = try StorageRelocationProcessLock(dataRoot: targetRoot)

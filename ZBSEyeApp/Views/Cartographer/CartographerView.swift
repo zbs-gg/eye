@@ -7,7 +7,9 @@ struct CartographerView: View {
 
     var body: some View {
         Group {
-            if let err = env.dataError {
+            if env.isColdSpoolWaitingForPrimaryStorage {
+                OfflineSpoolUnavailableView()
+            } else if let err = env.dataError {
                 // Honest-state: the DB didn't come up — this is a hard error, not "still loading".
                 ContentUnavailableView {
                     Label("Memory unavailable", systemImage: "exclamationmark.triangle.fill")

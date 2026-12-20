@@ -310,8 +310,8 @@ struct RecordingStatusView: View {
                 .font(.caption)
                 .foregroundStyle(resilience.phase == .storageUnavailable ? Color.red : Color.orange)
             if resilience.phase != .drainingToPrimary {
-                Button("Reconnect Storage") {
-                    Task { await env.reconnectStorageNow() }
+                Button(env.reconnectStorageActionLabel) {
+                    Task { await env.reconnectStorageNow(allowInteractiveMount: true) }
                 }
                 .font(.caption)
             }
@@ -331,8 +331,8 @@ struct RecordingStatusView: View {
                 text: storageStatusLabel(resilience)
             )
             if resilience.phase != .drainingToPrimary {
-                Button("Reconnect Storage") {
-                    Task { await env.reconnectStorageNow() }
+                Button(env.reconnectStorageActionLabel) {
+                    Task { await env.reconnectStorageNow(allowInteractiveMount: true) }
                 }
                 .font(.caption)
             }

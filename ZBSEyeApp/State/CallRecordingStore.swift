@@ -104,6 +104,10 @@ final class CallRecordingStore {
         self.coordinator = coordinator
     }
 
+    var hasCoordinator: Bool {
+        coordinator != nil
+    }
+
     func publishAdoptedSnapshot(_ snapshot: CallCoordinatorSnapshot) {
         guard snapshot.phase == .recording, snapshot.callID != nil else { return }
         self.snapshot = snapshot
@@ -151,7 +155,8 @@ final class CallRecordingStore {
     }
 
     func start(mode explicitMode: CallRecordingMode? = nil) {
-        guard let coordinator else { return }
+        let canStartOverflow = isStorageSpoolingLocally() && startOverflowCall != nil
+        guard coordinator != nil || canStartOverflow else { return }
         if isActive, let callID = snapshot.callID {
             onManualStartWhileActive(callID)
             return
@@ -196,7 +201,7 @@ final class CallRecordingStore {
             }
             do {
                 guard self.admissionAllowed() else {
-                    self.snapshot = await coordinator.snapshot()
+                    self.snapshot = await self.coordinator?.snapshot() ?? .idle
                     return
                 }
                 if self.isStorageSpoolingLocally() {
@@ -211,6 +216,9 @@ final class CallRecordingStore {
                     )
                     return
                 }
+                guard let coordinator = self.coordinator else {
+                    throw CallCoordinatorError.noAvailableSource
+                }
                 self.snapshot = try await coordinator.start(
                     request: requested,
                     recordingMode: mode,
@@ -219,14 +227,15 @@ final class CallRecordingStore {
             } catch {
                 await self.drainEndIntentPreparations()
                 self.errorMessage = error.localizedDescription
-                self.snapshot = await coordinator.snapshot()
+                self.snapshot = await self.coordinator?.snapshot() ?? .idle
             }
         }
         startTask = task
     }
 
     func startAutomatic(idempotencyKey: String, ownerBundleID: String? = nil) async -> AutomaticCallStartResult {
-        guard let coordinator, !isActive, !starting, !ending else {
+        let canStartOverflow = isStorageSpoolingLocally() && startOverflowCall != nil
+        guard (coordinator != nil || canStartOverflow), !isActive, !starting, !ending else {
             return .failed
         }
         guard admissionAllowed(), automaticStartAdmissionAllowed() else {
@@ -272,7 +281,7 @@ final class CallRecordingStore {
                       self.admissionAllowed(),
                       self.automaticStartAdmissionAllowed() else {
                     self.automaticStartAdmissionClosedGeneration = generation
-                    self.snapshot = await coordinator.snapshot()
+                    self.snapshot = await self.coordinator?.snapshot() ?? .idle
                     return
                 }
                 if self.isStorageSpoolingLocally() {
@@ -285,7 +294,7 @@ final class CallRecordingStore {
                         idempotencyKey,
                         ownerBundleID
                     )
-                } else {
+                } else if let coordinator = self.coordinator {
                     self.snapshot = try await coordinator.start(
                         request: requested,
                         recordingMode: mode,
@@ -293,6 +302,8 @@ final class CallRecordingStore {
                         startAdmissionLease: startAdmissionLease,
                         ownerBundleID: ownerBundleID
                     )
+                } else {
+                    throw CallCoordinatorError.noAvailableSource
                 }
                 if self.automaticStartAdmissionGeneration != admissionGeneration
                     || !self.automaticStartAdmissionAllowed() {
@@ -306,7 +317,7 @@ final class CallRecordingStore {
                     self.automaticStartAdmissionClosedGeneration = generation
                 }
                 self.errorMessage = error.localizedDescription
-                self.snapshot = await coordinator.snapshot()
+                self.snapshot = await self.coordinator?.snapshot() ?? .idle
             }
         }
         startTask = task
@@ -490,7 +501,8 @@ final class CallRecordingStore {
     /// MainActor; later terminal requests become a fallback if that receipt cannot be persisted.
     func automaticRejectionCandidateCallID() -> Int64? {
         guard endTask == nil else { return nil }
-        guard coordinator != nil, isActive || starting else { return nil }
+        let canEndOverflow = (snapshot.callID == -1 || isStorageSpoolingLocally()) && endOverflowCall != nil
+        guard (coordinator != nil || canEndOverflow), isActive || starting else { return nil }
         return snapshot.callID ?? terminationCallID
     }
 
@@ -537,7 +549,8 @@ final class CallRecordingStore {
             }
             return TerminationRequest(task: endTask, accepted: false)
         }
-        guard let coordinator, (isActive || starting) else { return nil }
+        let canEndOverflow = (snapshot.callID == -1 || isStorageSpoolingLocally()) && endOverflowCall != nil
+        guard (coordinator != nil || canEndOverflow), (isActive || starting) else { return nil }
         ending = true
         endJoinOpen = true
         pendingEndDisposition = preflight == nil ? requested : nil
@@ -607,6 +620,9 @@ final class CallRecordingStore {
                         snapshot: self.snapshot
                     )
                 }
+                guard let coordinator = self.coordinator else {
+                    throw CallCoordinatorError.noAvailableSource
+                }
                 let initialReason = self.pendingEndDisposition?.stopReason ?? requested.stopReason
                 let prepared = try await coordinator.prepareEnd(initialReason: initialReason)
                 // A stronger user/privacy intent can join while physical audio/spool teardown is
@@ -630,7 +646,7 @@ final class CallRecordingStore {
                 // shared failure outcome; otherwise its accepted hook would be silently dropped.
                 await self.drainEndIntentPreparations()
                 self.errorMessage = error.localizedDescription
-                self.snapshot = await coordinator.snapshot()
+                self.snapshot = await self.coordinator?.snapshot() ?? .idle
                 if sealedDisposition == nil {
                     sealedDisposition = self.pendingEndDisposition ?? requested
                     self.endJoinOpen = false
