@@ -42,7 +42,7 @@ public final class WhisperSession {
         whisper_free(context)
     }
 
-    public func transcribe(samples: [Float]) throws -> [WhisperSegment] {
+    public func transcribe(samples: [Float], language: String? = nil) throws -> [WhisperSegment] {
         guard samples.count <= Int(Int32.max) else {
             throw WhisperRunnerError.sampleCountOverflow
         }
@@ -56,8 +56,23 @@ public final class WhisperSession {
         parameters.print_realtime = false
         parameters.print_timestamps = false
 
-        let status = samples.withUnsafeBufferPointer { buffer in
-            whisper_full(context, parameters, buffer.baseAddress, Int32(buffer.count))
+        let normalizedLanguage: String? = {
+            guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !raw.isEmpty, raw != "auto", raw != "und" else {
+                return nil
+            }
+            return raw
+        }()
+
+        let status: Int32 = samples.withUnsafeBufferPointer { buffer in
+            if let normalizedLanguage {
+                return normalizedLanguage.withCString { cLang in
+                    parameters.language = cLang
+                    defer { parameters.language = nil }
+                    return whisper_full(context, parameters, buffer.baseAddress, Int32(buffer.count))
+                }
+            }
+            return whisper_full(context, parameters, buffer.baseAddress, Int32(buffer.count))
         }
         guard status == 0 else { throw WhisperRunnerError.inferenceFailed(status) }
 

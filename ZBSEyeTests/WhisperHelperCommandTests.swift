@@ -209,6 +209,57 @@ final class WhisperHelperCommandTests: XCTestCase {
         XCTAssertEqual(segments[0].text, "real speech")
     }
 
+    func testSegmentSliceSilenceHallucinationFilterDropsLowEnergyPhantomsButKeepsRealSpeech() throws {
+        // 4 seconds: first 2s audible speech (0.06), last 2s near-silent room noise (0.002).
+        let speech = Array(repeating: Float(0.06), count: 32_000)
+        let quiet = Array(repeating: Float(0.002), count: 32_000)
+        let mixed = speech + quiet
+
+        let session = WhisperHelperRuntime.sharedRuntimeSession { _ in
+            [
+                WhisperSegment(startSeconds: 0.0, endSeconds: 1.0, text: "Thank you."),
+                WhisperSegment(startSeconds: 1.0, endSeconds: 1.8, text: "Okay."),
+                WhisperSegment(startSeconds: 2.2, endSeconds: 3.0, text: "Thank you."),
+                WhisperSegment(startSeconds: 3.0, endSeconds: 3.5, text: "Mm-hmm."),
+                WhisperSegment(startSeconds: 0.5, endSeconds: 1.5, text: "Продолжение следует..."),
+            ]
+        }
+        let result = try session.runBatch([
+            WhisperHelperPreparedInput(source: .me, sampleRate: 16_000, startSample: 0, samples: mixed),
+        ])
+        // Spoken "Thank you." and "Okay." in 0..2s survive; low-energy phantoms in 2..4s and YouTube watermark drop.
+        XCTAssertEqual(result.map(\.text), ["Thank you.", "Okay."])
+        XCTAssertEqual(result.map(\.startSeconds), [0.0, 1.0])
+
+        // Non-finite segment timestamps from C runtime must never trap.
+        let nanSlice = WhisperHelperRuntime.sliceSamples(speech, sampleRate: 16_000, startSeconds: .nan, endSeconds: .infinity)
+        XCTAssertEqual(nanSlice.count, speech.count)
+    }
+
+    func testHelperForwardsValidatedLanguageHintAndRejectsInvalidLanguageCode() throws {
+        let fixture = try WhisperHelperFixture(language: "ru")
+        defer { fixture.cleanup() }
+        var capturedLanguage: String?
+        let runtime = WhisperHelperRuntime(
+            makeSessionWithLanguage: { _, language in
+                capturedLanguage = language
+                return WhisperHelperRuntimeSession { _ in [] }
+            },
+            makeSharedSessionWithLanguage: { _, _ in
+                XCTFail("Built-in fixture should not invoke shared session")
+                return WhisperHelperRuntimeSession { _ in [] }
+            }
+        )
+        try fixture.command().execute(runtime: runtime)
+        XCTAssertEqual(capturedLanguage, "ru")
+
+        let badLangFixture = try WhisperHelperFixture(language: "ru;drop")
+        defer { badLangFixture.cleanup() }
+        XCTAssertThrowsError(try badLangFixture.command()) { error in
+            XCTAssertEqual(error as? WhisperHelperCommandError, .invalidManifest)
+        }
+    }
+
     func testRejectsAudioRangeLargerThanManagedFile() throws {
         let fixture = try WhisperHelperFixture(audioLengthBytes: 10_000)
         defer { fixture.cleanup() }
@@ -285,6 +336,7 @@ private struct WhisperHelperFixture {
         resultRelativePath suppliedResult: String? = nil,
         modelSHA256 suppliedHash: String? = nil,
         handyBackend: HandySpeechBackendReference? = nil,
+        language: String? = nil,
         rangeCount: Int = 1,
         audioLengthBytes: Int64 = 8
     ) throws {
@@ -341,6 +393,7 @@ private struct WhisperHelperFixture {
             modelRelativePath: "ai/speech/v1/model/model.bin",
             modelSHA256: suppliedHash ?? modelDigest,
             handyBackend: handyBackend,
+            language: language,
             resultRelativePath: resultRelativePath,
             audioRanges: (0..<rangeCount).map { index in
                 WhisperHelperAudioRange(

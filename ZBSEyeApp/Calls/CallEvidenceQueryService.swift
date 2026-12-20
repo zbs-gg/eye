@@ -387,6 +387,7 @@ actor CallEvidenceQueryService {
         let selectionJSON: String?
         let selfName: String?
         let callEndTs: Int64?
+        let customVocabulary: [String: String]?
     }
 
     private struct CachedTurnsSnapshot: Sendable {
@@ -991,6 +992,7 @@ actor CallEvidenceQueryService {
             )
         }
 
+        let activeVocabulary = CallTranscriptNormalizer.activeCustomVocabulary()
         let cacheKey: TurnsSnapshotCacheKey? = selector == .preferred
             ? TurnsSnapshotCacheKey(
                 callID: callID,
@@ -999,7 +1001,8 @@ actor CallEvidenceQueryService {
                 speakerRevisionID: meta.speakerRevision?.id,
                 selectionJSON: meta.selectionJSON,
                 selfName: meta.selfName,
-                callEndTs: meta.call.endTs
+                callEndTs: meta.call.endTs,
+                customVocabulary: activeVocabulary
             )
             : nil
 
@@ -1069,7 +1072,8 @@ actor CallEvidenceQueryService {
                 callStartMs: meta.call.startTs,
                 duration: duration,
                 selection: selection,
-                selfDisplayName: meta.selfName
+                selfDisplayName: meta.selfName,
+                customExactVocabulary: activeVocabulary
             )
             if let cacheKey {
                 cachedTurnsSnapshot = CachedTurnsSnapshot(key: cacheKey, snapshot: built)

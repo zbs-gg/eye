@@ -12,6 +12,60 @@ struct HandySpeechBackendReference: Codable, Sendable, Equatable {
     let displayName: String
     let identitySHA256: String
     let runtimeRelease: String
+    let selectedLanguage: String?
+
+    init(
+        modelID: String,
+        displayName: String,
+        identitySHA256: String,
+        runtimeRelease: String,
+        selectedLanguage: String? = nil
+    ) {
+        self.modelID = modelID
+        self.displayName = displayName
+        self.identitySHA256 = identitySHA256
+        self.runtimeRelease = runtimeRelease
+        self.selectedLanguage = CallTranscriptionLanguagePolicy.normalizeLanguageHint(selectedLanguage)
+    }
+}
+
+enum CallTranscriptionLanguagePolicy {
+    static let defaultsKey = "zbseye.calls.transcriptionLanguage"
+
+    static func normalizeLanguageHint(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty,
+              trimmed != "auto",
+              trimmed != "und" else {
+            return nil
+        }
+        let base = String(
+            trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+                ?? Substring(trimmed)
+        )
+        guard base.count == 2,
+              base.unicodeScalars.allSatisfy({ $0.value >= 97 && $0.value <= 122 }) else {
+            return nil
+        }
+        return base
+    }
+
+    static func effectiveLanguageHint(
+        defaults: UserDefaults = .standard,
+        handyBackend: HandySpeechBackendReference? = nil,
+        preferredLocales: [String] = Locale.preferredLanguages
+    ) -> String? {
+        if let explicit = defaults.string(forKey: defaultsKey) {
+            return normalizeLanguageHint(explicit)
+        }
+        if let handyLang = normalizeLanguageHint(handyBackend?.selectedLanguage) {
+            return handyLang
+        }
+        if preferredLocales.contains(where: { normalizeLanguageHint($0) == "ru" }) {
+            return "ru"
+        }
+        return nil
+    }
 }
 
 struct HandySpeechModelSnapshot: Sendable, Equatable {
@@ -49,9 +103,11 @@ enum HandySpeechModelProbe {
 
     private struct SelectedModelSettings: Decodable {
         let selectedModel: String?
+        let selectedLanguage: String?
 
         enum CodingKeys: String, CodingKey {
             case selectedModel = "selected_model"
+            case selectedLanguage = "selected_language"
         }
     }
 
@@ -60,15 +116,30 @@ enum HandySpeechModelProbe {
     /// either immutable shape, but fail closed if both disagree.
     private struct SettingsEnvelope: Decodable {
         let selectedModel: String?
+        let selectedLanguage: String?
         let settings: SelectedModelSettings?
 
         enum CodingKeys: String, CodingKey {
             case selectedModel = "selected_model"
+            case selectedLanguage = "selected_language"
             case settings
         }
 
         var effectiveSelectedModel: String? {
             switch (selectedModel, settings?.selectedModel) {
+            case let (direct?, nested?) where direct == nested:
+                direct
+            case let (direct?, nil):
+                direct
+            case let (nil, nested?):
+                nested
+            default:
+                nil
+            }
+        }
+
+        var effectiveSelectedLanguage: String? {
+            switch (selectedLanguage, settings?.selectedLanguage) {
             case let (direct?, nested?) where direct == nested:
                 direct
             case let (direct?, nil):
@@ -123,7 +194,8 @@ enum HandySpeechModelProbe {
                 modelID: resolved.modelID,
                 displayName: displayName(for: resolved.modelID),
                 identitySHA256: identity,
-                runtimeRelease: runtimeRelease
+                runtimeRelease: runtimeRelease,
+                selectedLanguage: settings.effectiveSelectedLanguage
             )
         )
     }

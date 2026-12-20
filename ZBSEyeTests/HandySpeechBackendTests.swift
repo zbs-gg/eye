@@ -118,6 +118,80 @@ final class HandySpeechBackendTests: XCTestCase {
         )
     }
 
+    func testExtractsHandySelectedLanguageWithoutChangingModelIdentityAndHonorsLanguagePolicy() throws {
+        let fixtureWithoutLang = try HandyCacheFixture()
+        defer { fixtureWithoutLang.cleanup() }
+        let backendNoLang = try XCTUnwrap(
+            HandySpeechModelProbe.discover(
+                settingsURL: fixtureWithoutLang.settingsURL,
+                hubRoot: fixtureWithoutLang.hubRoot
+            ).backend
+        )
+        XCTAssertNil(backendNoLang.selectedLanguage)
+
+        try JSONSerialization.data(withJSONObject: [
+            "settings": [
+                "selected_model": fixtureWithoutLang.modelID,
+                "selected_language": "ru-RU",
+            ],
+        ]).write(to: fixtureWithoutLang.settingsURL)
+
+        let backendRu = try XCTUnwrap(
+            HandySpeechModelProbe.discover(
+                settingsURL: fixtureWithoutLang.settingsURL,
+                hubRoot: fixtureWithoutLang.hubRoot
+            ).backend
+        )
+        XCTAssertEqual(backendRu.selectedLanguage, "ru")
+        XCTAssertEqual(
+            backendRu.identitySHA256,
+            backendNoLang.identitySHA256,
+            "Changing selected_language in Handy must not invalidate cached model identitySHA256"
+        )
+
+        let suiteName = "zbseye.langpolicy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // 1. Uses Handy's selected_language when Eye has no override
+        XCTAssertEqual(
+            CallTranscriptionLanguagePolicy.effectiveLanguageHint(
+                defaults: defaults,
+                handyBackend: backendRu,
+                preferredLocales: ["en-US"]
+            ),
+            "ru"
+        )
+        // 2. Falls back to Russian when system locale includes POSIX "ru_RU" and Handy is unset
+        XCTAssertEqual(CallTranscriptionLanguagePolicy.normalizeLanguageHint("ru_RU"), "ru")
+        XCTAssertEqual(
+            CallTranscriptionLanguagePolicy.effectiveLanguageHint(
+                defaults: defaults,
+                handyBackend: backendNoLang,
+                preferredLocales: ["en_US", "ru_RU"]
+            ),
+            "ru"
+        )
+        // 3. Explicit UserDefaults override wins ("en" -> "en", "auto" -> nil)
+        defaults.set("en", forKey: CallTranscriptionLanguagePolicy.defaultsKey)
+        XCTAssertEqual(
+            CallTranscriptionLanguagePolicy.effectiveLanguageHint(
+                defaults: defaults,
+                handyBackend: backendRu,
+                preferredLocales: ["ru-RU"]
+            ),
+            "en"
+        )
+        defaults.set("auto", forKey: CallTranscriptionLanguagePolicy.defaultsKey)
+        XCTAssertNil(
+            CallTranscriptionLanguagePolicy.effectiveLanguageHint(
+                defaults: defaults,
+                handyBackend: backendRu,
+                preferredLocales: ["ru-RU"]
+            )
+        )
+    }
+
     /// Opt-in qualification against the user's existing Handy cache. This is
     /// deliberately excluded from normal CI because the 886 MB model is not a
     /// repository fixture. It proves the shared GGUF can be loaded directly by

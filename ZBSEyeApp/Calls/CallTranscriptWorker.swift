@@ -281,6 +281,9 @@ actor CallTranscriptWorker {
             let evidence = try await repository.transcriptJobEvidence(jobID: jobID)
             let ranges = try Self.plannedAudioRanges(evidence: evidence)
 
+            let languageHint = CallTranscriptionLanguagePolicy.effectiveLanguageHint(
+                handyBackend: backend.handyReference
+            )
             let converted: [CallTranscriptSegmentDraft]
             if ranges.isEmpty {
                 converted = []
@@ -289,7 +292,8 @@ actor CallTranscriptWorker {
                 let result = try await runHelperBatch(
                     ranges,
                     evidence: evidence,
-                    backend: backend
+                    backend: backend,
+                    language: languageHint
                 )
                 converted = try Self.validateAndConvert(
                     result: result,
@@ -311,7 +315,7 @@ actor CallTranscriptWorker {
             let commit = try await repository.commitTranscriptJob(
                 jobID: jobID,
                 segments: segments,
-                language: "und",
+                language: languageHint ?? "und",
                 engine: backend.engine,
                 modelRevision: backend.modelRevision,
                 degraded: degraded,
@@ -368,7 +372,8 @@ actor CallTranscriptWorker {
     private func runHelperBatch(
         _ ranges: [WhisperHelperAudioRange],
         evidence: CallTranscriptJobEvidence,
-        backend: CallTranscriptBackend
+        backend: CallTranscriptBackend,
+        language: String?
     ) async throws -> WhisperHelperResult {
         let helperID = UUID().uuidString.lowercased()
         let scratch = CallHelperScratchStore(dataRoot: dataRoot)
@@ -409,6 +414,7 @@ actor CallTranscriptWorker {
             modelRelativePath: backend.modelRelativePath,
             modelSHA256: backend.modelIdentitySHA256,
             handyBackend: backend.handyReference,
+            language: language,
             resultRelativePath: resultRelativePath,
             audioRanges: ranges
         )

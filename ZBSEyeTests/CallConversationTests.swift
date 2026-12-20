@@ -479,6 +479,11 @@ final class CallConversationTests: XCTestCase {
             return cluster("\(prefix):S\(idx)", ivs)
         }
 
+        var customVocab: [String: String] = [:]
+        for w in 0..<25 {
+            customVocab["термин\(w)"] = "Term\(w)"
+        }
+
         let t0 = CFAbsoluteTimeGetCurrent()
         let snapshot = CallConversationSnapshot.make(
             segments: rows,
@@ -486,11 +491,93 @@ final class CallConversationTests: XCTestCase {
             callStartMs: 0,
             duration: Double(totalSegments) * 2.6,
             selection: .init(),
-            selfDisplayName: "Nik"
+            selfDisplayName: "Nik",
+            customExactVocabulary: customVocab
         )
         let elapsed = CFAbsoluteTimeGetCurrent() - t0
-        print(String(format: "8h synthetic projection (11k segs, 11k intervals): %.1f ms, turns=%d", elapsed * 1000, snapshot.turns.count))
+        print(String(format: "8h synthetic projection (11k segs, 11k intervals, 25 custom words): %.1f ms, turns=%d", elapsed * 1000, snapshot.turns.count))
         XCTAssertFalse(snapshot.turns.isEmpty)
         XCTAssertLessThan(elapsed, 0.5, "8-hour projection must stay well under 500 ms (took \(elapsed)s)")
+    }
+
+    func testCallTranscriptNormalizerFixesExactTechTermsWithoutFuzzyCorruption() {
+        let raw = """
+        Вчера пробовали вайп-кодить с аж темелькой в антигравити и опенкоде, сравнили с криспом. \
+        Написали промты и промт-инъекции для клод код, клаудру и гемини. \
+        Проверили проекты Cyber Eddie, CyberEdge, сайберуса и спутник аи.
+        """
+        let normalized = CallTranscriptNormalizer.normalize(raw, customExactVocabulary: [:])
+        XCTAssertTrue(normalized.contains("вайбкодить"), normalized)
+        XCTAssertTrue(normalized.contains("HTML-кой"), normalized)
+        XCTAssertTrue(normalized.contains("Antigravity"), normalized)
+        XCTAssertTrue(normalized.contains("OpenCode"), normalized)
+        XCTAssertTrue(normalized.contains("Krisp-ом"), normalized)
+        XCTAssertTrue(normalized.contains("промпты и промпт-инъекции"), normalized)
+        XCTAssertTrue(normalized.contains("Claude Code"), normalized)
+        XCTAssertTrue(normalized.contains("Claude.ru"), normalized)
+        XCTAssertTrue(normalized.contains("Gemini"), normalized)
+        XCTAssertEqual(normalized.components(separatedBy: "CyberED").count - 1, 3, normalized)
+        XCTAssertTrue(normalized.contains("Sputnik AI"), normalized)
+
+        // Contextual МСП -> MCP only when unambiguous AI/tooling context or direct МСП+сервер/клиент adjacency is present.
+        let techMCP = CallTranscriptNormalizer.normalize(
+            "Слушай, а можно подключить МСП сервер к этому проекту?",
+            customExactVocabulary: [:]
+        )
+        XCTAssertEqual(techMCP, "Слушай, а можно подключить MCP сервер к этому проекту?")
+
+        let agentMCP = CallTranscriptNormalizer.normalize(
+            "В антигравити мы уже проверили этот МСП вчера.",
+            customExactVocabulary: [:]
+        )
+        XCTAssertEqual(agentMCP, "В Antigravity мы уже проверили этот MCP вчера.")
+
+        let businessMSP = CallTranscriptNormalizer.normalize(
+            "Мы подключили новых клиентов из сегмента МСП и разобрали домашку по продажам.",
+            customExactVocabulary: [:]
+        )
+        XCTAssertEqual(businessMSP, "Мы подключили новых клиентов из сегмента МСП и разобрали домашку по продажам.")
+
+        // Custom exact dictionary must never fuzzy-corrupt similar short words (unlike Handy's Levenshtein 0.18).
+        let custom = CallTranscriptNormalizer.normalize(
+            "Мы обсудили раг, шаг, маг и збс ай на звонке.",
+            customExactVocabulary: ["раг": "RAG", "збс ай": "ZBS Eye"]
+        )
+        XCTAssertEqual(custom, "Мы обсудили RAG, шаг, маг и ZBS Eye на звонке.")
+    }
+
+    func testSnapshotFiltersHistoricalSilencePhantomsAndPreservesRawSegmentEvidence() {
+        let rows = [
+            segment(1, .me, 1_000, 2_000, "The"),
+            segment(2, .me, 3_000, 4_000, "you"),
+            segment(3, .system, 5_000, 6_000, "Gracias."),
+            segment(4, .system, 7_000, 8_000, "Продолжение следует..."),
+            segment(5, .me, 10_000, 15_000, "Давай попробуем вайп-кодить с аж темелькой"),
+            segment(6, .system, 16_000, 20_000, "Thank you, проверим в антигравити"),
+        ]
+        let view = CallConversationSnapshot.make(
+            segments: rows,
+            speakers: [],
+            callStartMs: 0,
+            duration: 30,
+            selection: .init(),
+            selfDisplayName: "Nik"
+        )
+        XCTAssertEqual(view.turns.count, 2)
+        XCTAssertEqual(view.turns[0].text, "Давай попробуем вайбкодить с HTML-кой")
+        // Underlying segment row remains untouched immutable evidence.
+        XCTAssertEqual(view.turns[0].segments.first?.text, "Давай попробуем вайп-кодить с аж темелькой")
+        XCTAssertEqual(view.turns[1].text, "Thank you, проверим в Antigravity")
+        XCTAssertEqual(view.matching("HTML-кой").count, 1)
+
+        // Markdown and TXT exports must also emit normalized text (both full range and boundary-clipped).
+        let md = view.markdown(title: "Test Call", range: 0...30)
+        XCTAssertTrue(md.contains("Давай попробуем вайбкодить с HTML-кой"), md)
+        XCTAssertTrue(md.contains("Thank you, проверим в Antigravity"), md)
+        XCTAssertFalse(md.contains("вайп-кодить"), md)
+
+        let txt = view.transcript(title: "Test Call", range: 0...30)
+        XCTAssertTrue(txt.contains("Давай попробуем вайбкодить с HTML-кой"), txt)
+        XCTAssertTrue(txt.contains("Thank you, проверим в Antigravity"), txt)
     }
 }

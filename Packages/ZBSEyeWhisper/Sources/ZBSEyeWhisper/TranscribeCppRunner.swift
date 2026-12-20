@@ -37,7 +37,7 @@ public final class TranscribeCppSession {
         transcribe_session_free(session)
     }
 
-    public func transcribe(samples: [Float]) throws -> [WhisperSegment] {
+    public func transcribe(samples: [Float], language: String? = nil) throws -> [WhisperSegment] {
         guard !samples.isEmpty else { return [] }
         guard samples.count <= Int(Int32.max) else {
             throw TranscribeCppRunnerError.sampleCountOverflow
@@ -45,8 +45,22 @@ public final class TranscribeCppSession {
         var parameters = transcribe_run_params()
         transcribe_run_params_init(&parameters)
         parameters.timestamps = TRANSCRIBE_TIMESTAMPS_AUTO
-        let status = samples.withUnsafeBufferPointer { buffer in
-            transcribe_run(session, buffer.baseAddress, Int32(buffer.count), &parameters)
+        let normalizedLanguage: String? = {
+            guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  !raw.isEmpty, raw != "auto", raw != "und" else {
+                return nil
+            }
+            return raw
+        }()
+        let status: transcribe_status = samples.withUnsafeBufferPointer { buffer in
+            if let normalizedLanguage {
+                return normalizedLanguage.withCString { cLang in
+                    parameters.language = cLang
+                    defer { parameters.language = nil }
+                    return transcribe_run(session, buffer.baseAddress, Int32(buffer.count), &parameters)
+                }
+            }
+            return transcribe_run(session, buffer.baseAddress, Int32(buffer.count), &parameters)
         }
         guard status == TRANSCRIBE_OK else {
             throw TranscribeCppRunnerError.inferenceFailed(Int32(status.rawValue))

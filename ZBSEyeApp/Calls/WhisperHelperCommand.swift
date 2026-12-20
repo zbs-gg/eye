@@ -18,6 +18,7 @@ struct WhisperHelperJobManifest: Codable, Sendable, Equatable {
     let modelRelativePath: String
     let modelSHA256: String
     let handyBackend: HandySpeechBackendReference?
+    let language: String?
     let resultRelativePath: String
     let audioRanges: [WhisperHelperAudioRange]
 
@@ -29,6 +30,7 @@ struct WhisperHelperJobManifest: Codable, Sendable, Equatable {
         modelRelativePath: String,
         modelSHA256: String,
         handyBackend: HandySpeechBackendReference? = nil,
+        language: String? = nil,
         resultRelativePath: String,
         audioRanges: [WhisperHelperAudioRange]
     ) {
@@ -39,6 +41,7 @@ struct WhisperHelperJobManifest: Codable, Sendable, Equatable {
         self.modelRelativePath = modelRelativePath
         self.modelSHA256 = modelSHA256
         self.handyBackend = handyBackend
+        self.language = language
         self.resultRelativePath = resultRelativePath
         self.audioRanges = audioRanges
     }
@@ -76,8 +79,8 @@ struct WhisperHelperRuntimeSession: @unchecked Sendable {
 
 /// Test/runtime dependency container used synchronously by `execute()`.
 struct WhisperHelperRuntime: @unchecked Sendable {
-    let makeSession: (URL) throws -> WhisperHelperRuntimeSession
-    let makeSharedSession: (URL) throws -> WhisperHelperRuntimeSession
+    let makeSession: (URL, String?) throws -> WhisperHelperRuntimeSession
+    let makeSharedSession: (URL, String?) throws -> WhisperHelperRuntimeSession
 
     init(
         _ run: @escaping (
@@ -85,40 +88,116 @@ struct WhisperHelperRuntime: @unchecked Sendable {
             _ inputs: [WhisperHelperPreparedInput]
         ) throws -> [WhisperHelperResultSegment]
     ) {
-        makeSession = { modelURL in
+        let factory: (URL, String?) throws -> WhisperHelperRuntimeSession = { modelURL, _ in
             WhisperHelperRuntimeSession { inputs in try run(modelURL, inputs) }
         }
-        makeSharedSession = makeSession
+        makeSession = factory
+        makeSharedSession = factory
     }
 
     init(
         makeSession: @escaping (URL) throws -> WhisperHelperRuntimeSession
     ) {
-        self.makeSession = makeSession
-        makeSharedSession = makeSession
+        let factory: (URL, String?) throws -> WhisperHelperRuntimeSession = { url, _ in
+            try makeSession(url)
+        }
+        self.makeSession = factory
+        makeSharedSession = factory
     }
 
     init(
         makeSession: @escaping (URL) throws -> WhisperHelperRuntimeSession,
         makeSharedSession: @escaping (URL) throws -> WhisperHelperRuntimeSession
     ) {
-        self.makeSession = makeSession
-        self.makeSharedSession = makeSharedSession
+        self.makeSession = { url, _ in try makeSession(url) }
+        self.makeSharedSession = { url, _ in try makeSharedSession(url) }
+    }
+
+    init(
+        makeSessionWithLanguage: @escaping (URL, String?) throws -> WhisperHelperRuntimeSession,
+        makeSharedSessionWithLanguage: @escaping (URL, String?) throws -> WhisperHelperRuntimeSession
+    ) {
+        makeSession = makeSessionWithLanguage
+        makeSharedSession = makeSharedSessionWithLanguage
     }
 
     static let native = WhisperHelperRuntime(
-        makeSession: { modelURL in
+        makeSessionWithLanguage: { modelURL, language in
             let session = try WhisperSession(modelURL: modelURL)
-            return runtimeSession(transcribe: session.transcribe)
+            return runtimeSession { samples in
+                try session.transcribe(samples: samples, language: language)
+            }
         },
-        makeSharedSession: { modelURL in
+        makeSharedSessionWithLanguage: { modelURL, language in
             let session = try TranscribeCppSession(modelURL: modelURL)
-            return sharedRuntimeSession(transcribe: session.transcribe)
+            return sharedRuntimeSession { samples in
+                try session.transcribe(samples: samples, language: language)
+            }
         }
     )
 
     static let defaultSilenceRMSThreshold: Float = 0.002
     static let defaultSilencePeakThreshold: Float = 0.01
+    static let lowEnergyHallucinationRMSThreshold: Float = 0.008
+
+    private static let lowEnergyPhantomTokens: Set<String> = [
+        "thank you",
+        "thanks",
+        "mm-hmm",
+        "mhm",
+        "uh-huh",
+        "hmm",
+        "uh",
+        "um",
+        "the",
+        "you",
+        "okay",
+        "yeah",
+        "yep",
+        "gracias",
+        "obrigado",
+        "finanze",
+        "bye",
+    ]
+
+    /// Drops YouTube subtitle-credit watermarks unconditionally and suppresses short Whisper
+    /// phantom tokens ("Thank you.", "Mm-hmm.", "The", "you") when the segment's underlying PCM
+    /// slice carries only low-level room noise (`rms < 0.008`). Real spoken acknowledgements stay.
+    static func isSilenceHallucination(
+        text: String,
+        segmentSamples: ArraySlice<Float>,
+        lowEnergyRMSThreshold: Float = lowEnergyHallucinationRMSThreshold
+    ) -> Bool {
+        if CallTranscriptNormalizer.isStandaloneHistoricalPhantom(text) {
+            return true
+        }
+        let normalized = CallTranscriptNormalizer.stripPunctuation(text.lowercased())
+        guard lowEnergyPhantomTokens.contains(normalized) else { return false }
+        guard !segmentSamples.isEmpty else { return true }
+        var sumSquares: Double = 0
+        for sample in segmentSamples {
+            sumSquares += Double(sample) * Double(sample)
+        }
+        let rms = Float((sumSquares / Double(segmentSamples.count)).squareRoot())
+        return rms < lowEnergyRMSThreshold
+    }
+
+    static func sliceSamples(
+        _ samples: [Float],
+        sampleRate: Int,
+        startSeconds: Double,
+        endSeconds: Double
+    ) -> ArraySlice<Float> {
+        guard !samples.isEmpty,
+              sampleRate > 0,
+              startSeconds.isFinite,
+              endSeconds.isFinite else {
+            return samples[...]
+        }
+        let lo = max(0, min(samples.count, Int((startSeconds * Double(sampleRate)).rounded(.down))))
+        let hi = max(lo, min(samples.count, Int((endSeconds * Double(sampleRate)).rounded(.up))))
+        return samples[lo..<hi]
+    }
 
     /// Returns `true` when an audio window is effectively silent (below both RMS and peak floors).
     /// Skipping silent windows prevents classic Whisper silence hallucinations ("Thank you.",
@@ -147,8 +226,17 @@ struct WhisperHelperRuntime: @unchecked Sendable {
             try inputs.flatMap { input in
                 guard !Self.isSilent(input.samples) else { return [WhisperHelperResultSegment]() }
                 let base = Double(input.startSample) / Double(input.sampleRate)
-                return try transcribe(input.samples).map { segment in
-                    WhisperHelperResultSegment(
+                return try transcribe(input.samples).compactMap { segment -> WhisperHelperResultSegment? in
+                    let slice = Self.sliceSamples(
+                        input.samples,
+                        sampleRate: input.sampleRate,
+                        startSeconds: segment.startSeconds,
+                        endSeconds: segment.endSeconds
+                    )
+                    guard !Self.isSilenceHallucination(text: segment.text, segmentSamples: slice) else {
+                        return nil
+                    }
+                    return WhisperHelperResultSegment(
                         source: input.source,
                         startSeconds: base + segment.startSeconds,
                         endSeconds: base + segment.endSeconds,
@@ -170,8 +258,17 @@ struct WhisperHelperRuntime: @unchecked Sendable {
             let audibleInputs = inputs.filter { !Self.isSilent($0.samples) }
             return try sharedBatches(audibleInputs).flatMap { input in
                 let base = Double(input.startSample) / Double(input.sampleRate)
-                return try transcribe(input.samples).map { segment in
-                    WhisperHelperResultSegment(
+                return try transcribe(input.samples).compactMap { segment -> WhisperHelperResultSegment? in
+                    let slice = Self.sliceSamples(
+                        input.samples,
+                        sampleRate: input.sampleRate,
+                        startSeconds: segment.startSeconds,
+                        endSeconds: segment.endSeconds
+                    )
+                    guard !Self.isSilenceHallucination(text: segment.text, segmentSamples: slice) else {
+                        return nil
+                    }
+                    return WhisperHelperResultSegment(
                         source: input.source,
                         startSeconds: base + segment.startSeconds,
                         endSeconds: base + segment.endSeconds,
@@ -328,6 +425,11 @@ struct WhisperHelperCommand {
               let decoded = try? JSONDecoder().decode(WhisperHelperJobManifest.self, from: data)
         else { throw WhisperHelperCommandError.invalidManifest }
 
+        if let rawLang = decoded.language {
+            guard CallTranscriptionLanguagePolicy.normalizeLanguageHint(rawLang) == rawLang else {
+                throw WhisperHelperCommandError.invalidManifest
+            }
+        }
         guard decoded.formatVersion == 1,
               let canonicalJobID = UUID(uuidString: decoded.jobID)?.uuidString.lowercased(),
               decoded.jobID == canonicalJobID,
@@ -442,8 +544,8 @@ struct WhisperHelperCommand {
         fileManager: FileManager = .default
     ) throws {
         let session = try manifest.handyBackend == nil
-            ? runtime.makeSession(modelURL)
-            : runtime.makeSharedSession(modelURL)
+            ? runtime.makeSession(modelURL, manifest.language)
+            : runtime.makeSharedSession(modelURL, manifest.language)
         var segments: [WhisperHelperResultSegment] = []
         for ranges in Self.batches(manifest.audioRanges) {
             let inputs = try ranges.map(loadRange)

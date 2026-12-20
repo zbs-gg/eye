@@ -342,23 +342,31 @@ struct CallConversationSnapshot: Sendable {
     let participants: [CallConversationParticipant]
     let hiddenDuplicates: Int
     let callStartMs: Int64
+    let customExactVocabulary: [String: String]?
 
-    static let empty = Self(turns: [], participants: [], hiddenDuplicates: 0, callStartMs: 0)
+    static let empty = Self(turns: [], participants: [], hiddenDuplicates: 0, callStartMs: 0, customExactVocabulary: nil)
 
     static func make(
         segments: [CallTranscriptSegmentRow], speakers: [CallEvidenceSpeaker],
         callStartMs: Int64, duration: Double, selection: CallConversationSelection,
-        selfDisplayName: String? = nil
+        selfDisplayName: String? = nil,
+        customExactVocabulary: [String: String]? = nil
     ) -> Self {
+        let effectiveVocabulary = customExactVocabulary ?? CallTranscriptNormalizer.activeCustomVocabulary()
+        let compiledCustomRules = CallTranscriptNormalizer.compiledCustomRules(for: effectiveVocabulary)
         let trimmedSelfName = selfDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSelfName = (trimmedSelfName?.isEmpty == false) ? trimmedSelfName : nil
         let directory = CallSpeakerDirectory(speakers: speakers, selfDisplayName: resolvedSelfName)
         let selection = selection.clamped(to: duration)
         let lower = callStartMs + Int64(selection.startSeconds * 1_000)
         let upper = callStartMs + Int64((selection.endSeconds ?? duration) * 1_000)
-        let ordered = segments.sorted { ($0.startMs, $0.ordinal) < ($1.startMs, $1.ordinal) }
+        let ordered = segments
+            .filter { !CallTranscriptNormalizer.isStandaloneHistoricalPhantom($0.text) }
+            .sorted { ($0.startMs, $0.ordinal) < ($1.startMs, $1.ordinal) }
         let eligible = ordered.filter {
-            selection.source.includes($0.source) && $0.endMs > lower && $0.startMs < upper
+            selection.source.includes($0.source)
+                && $0.endMs > lower
+                && $0.startMs < upper
         }
         // Echo copies are only hidden when both tracks are shown; a single-source view stays raw.
         // Detection itself always runs: it also decides who the leftovers of an echo cluster are.
@@ -475,12 +483,21 @@ struct CallConversationSnapshot: Sendable {
                 startSeconds: max(selection.startSeconds, Double(first.startMs - callStartMs) / 1_000),
                 endSeconds: min(selection.endSeconds ?? duration,
                     Double((group.map(\.endMs).max() ?? first.endMs) - callStartMs) / 1_000),
-                text: group.map(\.text).joined(separator: " "),
+                text: CallTranscriptNormalizer.normalize(
+                    group.map(\.text).joined(separator: " "),
+                    compiledCustomRules: compiledCustomRules
+                ),
                 speakerKind: resolved.kind,
                 speakerId: resolved.kind == .owner ? "owner" : resolved.key
             )
         }
-        return Self(turns: turns, participants: participants, hiddenDuplicates: hidden, callStartMs: callStartMs)
+        return Self(
+            turns: turns,
+            participants: participants,
+            hiddenDuplicates: hidden,
+            callStartMs: callStartMs,
+            customExactVocabulary: effectiveVocabulary
+        )
     }
 
     struct SegmentKey: Hashable {
@@ -629,12 +646,18 @@ struct CallConversationSnapshot: Sendable {
         let header = "\(title)\n\(String(localized: "Automatic transcript · verify exact quotations with audio"))\n"
             + "\(String(localized: "Original recording range")): \(Self.clock(range.lowerBound))–\(Self.clock(range.upperBound))\n"
             + "\(String(localized: "Timestamps below start at the exported audio. Boundary passages may be partial."))\n\n"
+        let compiledRules = CallTranscriptNormalizer.compiledCustomRules(for: customExactVocabulary)
         return header + selected.map { turn in
             let passages = turn.segments.filter {
                 Double($0.endMs - callStartMs) / 1_000 > range.lowerBound
                     && Double($0.startMs - callStartMs) / 1_000 < range.upperBound
             }
-            let text = passages.map(\.text).joined(separator: " ")
+            let text = passages.count == turn.segments.count
+                ? turn.text
+                : CallTranscriptNormalizer.normalize(
+                    passages.map(\.text).joined(separator: " "),
+                    compiledCustomRules: compiledRules
+                )
             return "[\(Self.clock(max(0, turn.startSeconds - range.lowerBound)))] \(turn.speakerLabel)\n\(text)"
         }.joined(separator: "\n\n") + "\n"
     }
@@ -671,12 +694,19 @@ struct CallConversationSnapshot: Sendable {
         if let notes = aiNotes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
             parts.append("## Notes\n\n\(notes)")
         }
+        let compiledRules = CallTranscriptNormalizer.compiledCustomRules(for: customExactVocabulary)
         let body: String = selected.map { turn -> String in
             let passages = turn.segments.filter {
                 Double($0.endMs - callStartMs) / 1_000 > range.lowerBound
                     && Double($0.startMs - callStartMs) / 1_000 < range.upperBound
             }
-            let text = (passages.isEmpty ? turn.segments : passages).map(\.text).joined(separator: " ")
+            let effectivePassages = passages.isEmpty ? turn.segments : passages
+            let text = effectivePassages.count == turn.segments.count
+                ? turn.text
+                : CallTranscriptNormalizer.normalize(
+                    effectivePassages.map(\.text).joined(separator: " "),
+                    compiledCustomRules: compiledRules
+                )
             let stamp = Self.shortClock(max(0, turn.startSeconds - range.lowerBound))
             return "**\(turn.speakerLabel)** `\(stamp)`\n\(text)"
         }.joined(separator: "\n\n")
