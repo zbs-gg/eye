@@ -717,7 +717,11 @@ actor MeetingDetector {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
         }
         let groups = allGroups.filter {
-            $0.ownerBundleIDIsSynthetic || !excludedBundleIDs.contains($0.ownerBundleID)
+            $0.ownerBundleIDIsSynthetic
+                || !AppleConferencingAudioPolicy.isExcluded(
+                    ownerBundleID: $0.ownerBundleID,
+                    excludedBundleIDs: excludedBundleIDs
+                )
         }
         let activeOwnerKeys = Set(
             allGroups.lazy
@@ -2343,6 +2347,21 @@ actor MeetingDetector {
               let objects = processObjects() else {
             return []
         }
+        if AppleConferencingAudioPolicy.isFamilyBundleID(trimmed) {
+            let descriptors: [CoreAudioProcessDescriptor] = objects.compactMap { object in
+                guard let pid = pidOf(object), pid > 0 else { return nil }
+                return CoreAudioProcessDescriptor(
+                    audioObjectID: object,
+                    pid: Int32(pid),
+                    bundleID: bundleIDOf(object),
+                    executableName: processName(of: pid)
+                )
+            }
+            return AppleConferencingAudioPolicy.tapProcessObjectIDs(
+                forOwnerBundleID: trimmed,
+                processes: descriptors
+            )
+        }
         let bundleIDsByPID = Dictionary(
             runningApplications.map { ($0.pid, $0.bundleID) },
             uniquingKeysWith: { first, _ in first }
@@ -2384,6 +2403,15 @@ actor MeetingDetector {
         guard !CallAudioOwnerResolution.isExcludedExecutableName(
             ancestry.first?.executableName
         ) else { return nil }
+        if AppleConferencingAudioPolicy.isConferencingDaemon(
+            bundleID: audioProcessBundleID,
+            executableName: ancestry.first?.executableName
+        ) {
+            return AppleConferencingAudioPolicy.resolveOwner(
+                daemonPID: pid,
+                runningApplications: runningApplications
+            )
+        }
         if CallAudioVisibleRootResolution.isWebKitXPCHelper(bundleID: audioProcessBundleID) {
             let helperDisplayName = NSRunningApplication(processIdentifier: pid)?.localizedName
                 ?? ancestry.first?.executableName
@@ -2461,6 +2489,22 @@ actor MeetingDetector {
                 fullAudioStateAuthoritative = false
                 continue
             }
+            let audioProcessBundleID = bundleIDOf(object)
+            let executableName = processName(of: pid)
+            if inputActive,
+               outputState == nil,
+               AppleConferencingAudioPolicy.isConferencingDaemon(
+                   bundleID: audioProcessBundleID,
+                   executableName: executableName
+               ) {
+                inputStateAuthoritative = false
+            }
+            guard AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: audioProcessBundleID,
+                executableName: executableName,
+                inputActive: inputActive,
+                outputActive: outputActive
+            ) else { continue }
             guard let owner = resolveOwner(
                 for: object,
                 pid: Int32(pid),

@@ -228,6 +228,30 @@ final class AudioSettingsStoreTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: AudioInputDevices.preferredOutputDeviceUIDKey))
     }
 
+    func testAvconferencedExclusionResolvesReadableDisplayName() throws {
+        let (defaults, suite) = try makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(
+            ["com.apple.avconferenced"],
+            forKey: "zbseye.audio.autoCallExcludedApps"
+        )
+
+        let relaunched = makeStore(defaults: defaults)
+        XCTAssertEqual(
+            relaunched.autoCallExcludedDisplayNames["com.apple.avconferenced"],
+            "Phone / FaceTime"
+        )
+
+        let freshDefaults = try makeDefaults()
+        defer { freshDefaults.0.removePersistentDomain(forName: freshDefaults.1) }
+        let store = makeStore(defaults: freshDefaults.0)
+        XCTAssertTrue(store.addAutoCallExcludedApp(bundleID: "com.apple.avconferenced"))
+        XCTAssertEqual(
+            store.autoCallExcludedDisplayNames["com.apple.avconferenced"],
+            "Phone / FaceTime"
+        )
+    }
+
     private func makeDefaults() throws -> (UserDefaults, String) {
         let suite = "AudioSettingsStoreTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

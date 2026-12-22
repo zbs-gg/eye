@@ -70,21 +70,28 @@ enum AudioInputSelectionPolicy {
     /// Whether a CoreAudio input-running process should contribute its input device
     /// to automatic microphone selection. Excludes Eye itself, Krisp's relay leg
     /// (so Krisp's physical mic capture doesn't compete with the calling app's
-    /// virtual Krisp Microphone), user-excluded apps, and macOS system daemons —
-    /// while preserving Safari/WebKit and FaceTime call processes.
+    /// virtual Krisp Microphone), user-excluded apps (fail-closed across the Apple
+    /// conferencing family), and macOS system daemons — while preserving Safari/WebKit,
+    /// FaceTime, Phone, and two-sided `avconferenced` call processes.
     static func isEligibleActiveInputProcess(
         bundleID: String,
-        excluded: Set<String>
+        excluded: Set<String>,
+        outputActive: Bool = true
     ) -> Bool {
         guard bundleID != "gg.zbs.eye", !bundleID.hasPrefix("gg.zbs.eye."),
               bundleID != "ai.krisp.krispMac", !bundleID.hasPrefix("ai.krisp.krispMac."),
-              !excluded.contains(bundleID) else {
+              !AppleConferencingAudioPolicy.isExcluded(
+                  ownerBundleID: bundleID,
+                  excludedBundleIDs: excluded
+              ) else {
             return false
         }
         if bundleID.hasPrefix("com.apple.") {
             return bundleID == "com.apple.Safari"
                 || bundleID.hasPrefix("com.apple.WebKit.")
-                || bundleID == "com.apple.FaceTime"
+                || bundleID == AppleConferencingAudioPolicy.faceTimeBundleID
+                || bundleID == AppleConferencingAudioPolicy.phoneBundleID
+                || (bundleID == AppleConferencingAudioPolicy.daemonBundleID && outputActive)
         }
         return true
     }
@@ -168,9 +175,13 @@ enum AudioInputDevices {
         for process in ids(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
             guard uint(process, kAudioProcessPropertyIsRunningInput) == 1 else { continue }
             let bundle = string(process, kAudioProcessPropertyBundleID) ?? ""
+            let outputActive = bundle == AppleConferencingAudioPolicy.daemonBundleID
+                ? uint(process, kAudioProcessPropertyIsRunningOutput) == 1
+                : true
             guard AudioInputSelectionPolicy.isEligibleActiveInputProcess(
                 bundleID: bundle,
-                excluded: excluded
+                excluded: excluded,
+                outputActive: outputActive
             ) else { continue }
             for id in ids(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput) {
                 if let input = devices.first(where: { $0.id == id }) { active.insert(input.uid) }

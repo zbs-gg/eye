@@ -175,6 +175,160 @@ enum CallAudioVisibleRootResolution {
     }
 }
 
+struct CoreAudioProcessDescriptor: Equatable, Sendable {
+    let audioObjectID: UInt32
+    let pid: Int32
+    let bundleID: String?
+    let executableName: String?
+}
+
+/// Pure policy for Apple's system conferencing daemon (`avconferenced`), which owns actual
+/// CoreAudio microphone + playback IO for macOS Phone (`com.apple.mobilephone`), FaceTime
+/// (`com.apple.FaceTime`), and Continuity cellular calls while the visible apps stay idle in HAL.
+enum AppleConferencingAudioPolicy {
+    static let daemonBundleID = "com.apple.avconferenced"
+    static let daemonExecutableName = "avconferenced"
+    static let phoneBundleID = "com.apple.mobilephone"
+    static let faceTimeBundleID = "com.apple.FaceTime"
+    static let ambiguousDisplayName = "Phone / FaceTime"
+    static let familyBundleIDs: Set<String> = [
+        phoneBundleID,
+        faceTimeBundleID,
+        daemonBundleID,
+    ]
+
+    static func isConferencingDaemon(bundleID: String?, executableName: String?) -> Bool {
+        if bundleID == daemonBundleID { return true }
+        return executableName?.lowercased() == daemonExecutableName
+    }
+
+    static func isFamilyBundleID(_ bundleID: String) -> Bool {
+        familyBundleIDs.contains(bundleID)
+    }
+
+    static func displayName(for bundleID: String) -> String? {
+        switch bundleID {
+        case daemonBundleID:
+            return ambiguousDisplayName
+        case phoneBundleID:
+            return "Phone"
+        case faceTimeBundleID:
+            return "FaceTime"
+        default:
+            return nil
+        }
+    }
+
+    /// `avconferenced` also serves non-call one-way audio (e.g. Continuity mic `in=1, out=0`) and
+    /// incoming ringtone output (`in=0, out=1`). Active Phone/FaceTime calls keep full-duplex VPIO
+    /// (`in=1 && out=1`) open even while the remote side is quiet.
+    static func permitsEvidenceSample(
+        audioProcessBundleID: String?,
+        executableName: String?,
+        inputActive: Bool,
+        outputActive: Bool
+    ) -> Bool {
+        if isConferencingDaemon(bundleID: audioProcessBundleID, executableName: executableName) {
+            return inputActive && outputActive
+        }
+        return inputActive || outputActive
+    }
+
+    /// Attribute active `avconferenced` calls to `Phone` or `FaceTime` only when exactly one
+    /// visible app is running. Notification extensions (`FaceTimeNotification*`) run during
+    /// ordinary Phone.app calls and are deliberately not treated as `FaceTime.app`.
+    static func resolveOwner(
+        daemonPID: Int32,
+        runningApplications: [CallAudioVisibleRootResolution.RunningApplicationEntry]
+    ) -> CallAudioApplicationIdentity {
+        let phone = runningApplications
+            .filter { $0.bundleID == phoneBundleID }
+            .sorted { $0.pid < $1.pid }
+            .first
+        let faceTime = runningApplications
+            .filter { $0.bundleID == faceTimeBundleID }
+            .sorted { $0.pid < $1.pid }
+            .first
+
+        if let phone, faceTime == nil {
+            return CallAudioApplicationIdentity(
+                rootPID: phone.pid,
+                bundleID: phoneBundleID,
+                kind: .native,
+                bundleIDIsSynthetic: false,
+                displayName: nonEmpty(phone.localizedName) ?? "Phone"
+            )
+        }
+        if let faceTime, phone == nil {
+            return CallAudioApplicationIdentity(
+                rootPID: faceTime.pid,
+                bundleID: faceTimeBundleID,
+                kind: .native,
+                bundleIDIsSynthetic: false,
+                displayName: nonEmpty(faceTime.localizedName) ?? "FaceTime"
+            )
+        }
+        return CallAudioApplicationIdentity(
+            rootPID: daemonPID,
+            bundleID: daemonBundleID,
+            kind: .generic,
+            bundleIDIsSynthetic: false,
+            displayName: ambiguousDisplayName
+        )
+    }
+
+    /// Fail-closed across the Apple conferencing family: CoreAudio does not attribute a live
+    /// `avconferenced` stream to a specific UI app, so excluding any member of the family blocks
+    /// automatic recording for all of them instead of leaking an excluded call through a banner.
+    static func isExcluded(
+        ownerBundleID: String,
+        excludedBundleIDs: Set<String>
+    ) -> Bool {
+        if isFamilyBundleID(ownerBundleID) {
+            return !excludedBundleIDs.isDisjoint(with: familyBundleIDs)
+        }
+        return excludedBundleIDs.contains(ownerBundleID)
+    }
+
+    /// Collapse Phone, FaceTime, and `avconferenced` onto one suppression key so dismissing
+    /// "This wasn't a call" stays suppressed even if the user closes or opens Phone/FaceTime
+    /// while the rejected call is still live.
+    static func suppressionOwnerKeyBundleID(for bundleID: String) -> String {
+        isFamilyBundleID(bundleID) ? daemonBundleID : bundleID
+    }
+
+    /// Resolve owner-scoped system-audio tap process objects purely from CoreAudio descriptors
+    /// (without `NSWorkspace`, which is unreliable inside the headless launchd audio helper).
+    /// Mandatory Carrier Guard: never return a silent `Phone.app`/`FaceTime.app` wrapper without
+    /// `avconferenced`; returning `[]` safely falls back to pinned/global capture.
+    static func tapProcessObjectIDs(
+        forOwnerBundleID ownerBundleID: String,
+        processes: [CoreAudioProcessDescriptor]
+    ) -> [UInt32] {
+        guard isFamilyBundleID(ownerBundleID) else { return [] }
+        let daemonIDs = processes.compactMap { descriptor -> UInt32? in
+            isConferencingDaemon(
+                bundleID: descriptor.bundleID,
+                executableName: descriptor.executableName
+            ) ? descriptor.audioObjectID : nil
+        }
+        guard !daemonIDs.isEmpty else { return [] }
+        var result = Set(daemonIDs)
+        if ownerBundleID != daemonBundleID {
+            for descriptor in processes where descriptor.bundleID == ownerBundleID {
+                result.insert(descriptor.audioObjectID)
+            }
+        }
+        return result.sorted()
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+}
+
 enum CallAudioOwnerResolution {
     /// Exact executable basenames owned by macOS audio/voice infrastructure. Prefix matching is
     /// deliberately forbidden: a third-party app with a similar name is still a valid mic owner.
@@ -182,7 +336,6 @@ enum CallAudioOwnerResolution {
         "replayd",
         "coreaudiod",
         "audiomxd",
-        "avconferenced",
         "assistantd",
         "siriactionsd",
         "speechsynthesisd",
@@ -203,6 +356,19 @@ enum CallAudioOwnerResolution {
               first.pid != currentProcessID,
               !isExcludedExecutableName(first.executableName)
         else { return nil }
+
+        if AppleConferencingAudioPolicy.isConferencingDaemon(
+            bundleID: first.bundleID,
+            executableName: first.executableName
+        ) {
+            return CallAudioApplicationIdentity(
+                rootPID: first.pid,
+                bundleID: AppleConferencingAudioPolicy.daemonBundleID,
+                kind: .generic,
+                bundleIDIsSynthetic: false,
+                displayName: AppleConferencingAudioPolicy.ambiguousDisplayName
+            )
+        }
 
         var nativeCandidate: CallAudioApplicationIdentity?
         var genericCandidate: CallAudioApplicationIdentity?
@@ -351,7 +517,9 @@ struct CallAudioOwnerKey: Hashable, Sendable {
     let syntheticRootPID: Int32?
 
     init(group: CallAudioApplicationGroup) {
-        ownerBundleID = group.ownerBundleID
+        ownerBundleID = AppleConferencingAudioPolicy.suppressionOwnerKeyBundleID(
+            for: group.ownerBundleID
+        )
         syntheticRootPID = group.ownerBundleIDIsSynthetic ? group.rootPID : nil
     }
 }
@@ -418,7 +586,10 @@ enum CallAudioAutomaticAdmission {
         groups.filter { group in
             group.inputActive
                 && (group.ownerBundleIDIsSynthetic
-                    || !excludedBundleIDs.contains(group.ownerBundleID))
+                    || !AppleConferencingAudioPolicy.isExcluded(
+                        ownerBundleID: group.ownerBundleID,
+                        excludedBundleIDs: excludedBundleIDs
+                    ))
         }
     }
 

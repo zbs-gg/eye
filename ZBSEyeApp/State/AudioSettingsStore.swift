@@ -243,7 +243,9 @@ final class AudioSettingsStore {
         if let displayName = Self.nonEmpty(displayName) {
             autoCallExcludedDisplayNames[canonical] = displayName
         } else if autoCallExcludedDisplayNames[canonical] == nil {
-            autoCallExcludedDisplayNames[canonical] = applicationNameLookup(canonical) ?? canonical
+            autoCallExcludedDisplayNames[canonical] = applicationNameLookup(canonical)
+                ?? AppleConferencingAudioPolicy.displayName(for: canonical)
+                ?? canonical
         }
         autoCallExcludedBundleIDs.append(canonical)
         return true
@@ -300,7 +302,12 @@ final class AudioSettingsStore {
         autoCallExcludedBundleIDs = canonicalExclusions
         autoCallExcludedDisplayNames = Dictionary(
             uniqueKeysWithValues: canonicalExclusions.map { bundleID in
-                (bundleID, applicationNameLookup(bundleID) ?? bundleID)
+                (
+                    bundleID,
+                    applicationNameLookup(bundleID)
+                        ?? AppleConferencingAudioPolicy.displayName(for: bundleID)
+                        ?? bundleID
+                )
             }
         )
         if canonicalExclusions != persistedExclusions {
@@ -344,12 +351,22 @@ final class AudioSettingsStore {
 
     private static func lookupName(_ bundleID: String) -> String? {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-            return nil
+            return AppleConferencingAudioPolicy.displayName(for: bundleID)
         }
+        return localizedBundleDisplayName(at: url)
+    }
+
+    private static func localizedBundleDisplayName(at url: URL) -> String {
         let bundle = Bundle(url: url)
-        return (bundle?.infoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle?.infoDictionary?["CFBundleName"] as? String)
-            ?? url.deletingPathExtension().lastPathComponent
+        if let localized = nonEmpty(bundle?.localizedInfoDictionary?["CFBundleDisplayName"] as? String)
+            ?? nonEmpty(bundle?.localizedInfoDictionary?["CFBundleName"] as? String)
+            ?? nonEmpty(bundle?.infoDictionary?["CFBundleDisplayName"] as? String)
+            ?? nonEmpty(bundle?.infoDictionary?["CFBundleName"] as? String) {
+            return localized
+        }
+        let display = FileManager.default.displayName(atPath: url.path)
+        let trimmed = display.hasSuffix(".app") ? String(display.dropLast(4)) : display
+        return nonEmpty(trimmed) ?? url.deletingPathExtension().lastPathComponent
     }
 
     private static func pickApplication() -> AutoCallExcludedApplication? {
@@ -367,9 +384,7 @@ final class AudioSettingsStore {
               let url = panel.url,
               let bundle = Bundle(url: url),
               let bundleID = bundle.bundleIdentifier else { return nil }
-        let displayName = (bundle.infoDictionary?["CFBundleDisplayName"] as? String)
-            ?? (bundle.infoDictionary?["CFBundleName"] as? String)
-            ?? url.deletingPathExtension().lastPathComponent
+        let displayName = localizedBundleDisplayName(at: url)
         return AutoCallExcludedApplication(bundleID: bundleID, displayName: displayName)
     }
 }

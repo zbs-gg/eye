@@ -307,4 +307,66 @@ final class AudioCaptureSafetyTests: XCTestCase {
         store.ownerScopedSystemAudio = true
         XCTAssertTrue(defaults.bool(forKey: SystemAudioOwnerTapPolicy.featureFlagKey))
     }
+
+    func testAudioInputSelectionAcceptsAvconferencedTwoSidedAndPhoneWhileHonoringExclusions() {
+        XCTAssertTrue(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.avconferenced",
+                excluded: [],
+                outputActive: true
+            )
+        )
+        XCTAssertFalse(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.avconferenced",
+                excluded: [],
+                outputActive: false
+            ),
+            "One-way Continuity mic capture via avconferenced must not steal input selection."
+        )
+        XCTAssertTrue(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.mobilephone",
+                excluded: []
+            )
+        )
+        XCTAssertTrue(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.FaceTime",
+                excluded: []
+            )
+        )
+        for excludedMember in [
+            "com.apple.mobilephone",
+            "com.apple.FaceTime",
+            "com.apple.avconferenced",
+        ] {
+            XCTAssertFalse(
+                AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                    bundleID: "com.apple.avconferenced",
+                    excluded: [excludedMember],
+                    outputActive: true
+                ),
+                "Excluding \(excludedMember) must prevent avconferenced from steering mic selection."
+            )
+        }
+        XCTAssertFalse(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.assistantd",
+                excluded: []
+            )
+        )
+        XCTAssertFalse(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "com.apple.replayd",
+                excluded: []
+            )
+        )
+        XCTAssertFalse(
+            AudioInputSelectionPolicy.isEligibleActiveInputProcess(
+                bundleID: "ai.krisp.krispMac",
+                excluded: []
+            )
+        )
+    }
 }

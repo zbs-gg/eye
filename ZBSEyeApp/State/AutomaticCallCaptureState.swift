@@ -222,7 +222,10 @@ enum AutomaticCallExclusionBoundary {
               !sourceBundleID.hasPrefix("process:"),
               !sourceBundleID.hasPrefix("process-pid:")
         else { return false }
-        return excludedBundleIDs.contains(sourceBundleID)
+        return AppleConferencingAudioPolicy.isExcluded(
+            ownerBundleID: sourceBundleID,
+            excludedBundleIDs: excludedBundleIDs
+        )
     }
 }
 

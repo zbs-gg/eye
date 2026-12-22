@@ -318,6 +318,27 @@ final class AutomaticCallCaptureLifecycleTests: XCTestCase {
             ),
             "Synthetic unknown owners cannot become durable app exclusions"
         )
+        XCTAssertTrue(
+            AutomaticCallExclusionBoundary.blocks(
+                sourceBundleID: "com.apple.avconferenced",
+                excludedBundleIDs: ["com.apple.mobilephone"]
+            ),
+            "Excluding Phone must fail closed when a banner call arrives via avconferenced"
+        )
+        XCTAssertTrue(
+            AutomaticCallExclusionBoundary.blocks(
+                sourceBundleID: "com.apple.FaceTime",
+                excludedBundleIDs: ["com.apple.avconferenced"]
+            )
+        )
+        let banner = AutomaticCallBannerState(
+            phase: .started,
+            callID: 42,
+            deadline: nil,
+            sourceAppName: AppleConferencingAudioPolicy.ambiguousDisplayName,
+            sourceAppBundleID: AppleConferencingAudioPolicy.daemonBundleID
+        )
+        XCTAssertEqual(banner.neverAutoRecordActionTitle, "Never auto-record Phone / FaceTime")
     }
 
     func testFailedFalseCallReceiptKeepsOrReplacesTheCorrectGraceTimer() {

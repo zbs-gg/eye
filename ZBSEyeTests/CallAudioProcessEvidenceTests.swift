@@ -255,7 +255,7 @@ final class CallAudioProcessEvidenceTests: XCTestCase {
         )
         XCTAssertNil(eye)
 
-        for processName in ["replayd", "coreaudiod", "audiomxd", "avconferenced", "assistantd"] {
+        for processName in ["replayd", "coreaudiod", "audiomxd", "assistantd"] {
             let identity = CallAudioOwnerResolution.resolve(
                 ancestors: [
                     CallAudioProcessAncestor(
@@ -268,6 +268,28 @@ final class CallAudioProcessEvidenceTests: XCTestCase {
             )
             XCTAssertNil(identity, processName)
         }
+
+        let bareAvconferenced = CallAudioOwnerResolution.resolve(
+            ancestors: [
+                CallAudioProcessAncestor(
+                    pid: 1176,
+                    bundleID: nil,
+                    executableName: "avconferenced"
+                ),
+            ],
+            currentProcessID: 999
+        )
+        XCTAssertEqual(
+            bareAvconferenced,
+            CallAudioApplicationIdentity(
+                rootPID: 1176,
+                bundleID: AppleConferencingAudioPolicy.daemonBundleID,
+                kind: .generic,
+                bundleIDIsSynthetic: false,
+                displayName: AppleConferencingAudioPolicy.ambiguousDisplayName
+            ),
+            "avconferenced must never leak a synthetic process: key or raw daemon display name."
+        )
 
         XCTAssertNil(
             CallAudioOwnerResolution.resolve(
@@ -1490,6 +1512,378 @@ final class CallAudioProcessEvidenceTests: XCTestCase {
                 sameSurface: false,
                 authoritativeNoMatch: false,
                 audioSessionIdentityChanged: true
+            )
+        )
+    }
+
+    func testAvconferencedRequiresTwoSidedAudioForCallEvidence() {
+        XCTAssertTrue(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: "com.apple.avconferenced",
+                executableName: "avconferenced",
+                inputActive: true,
+                outputActive: true
+            )
+        )
+        XCTAssertTrue(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: nil,
+                executableName: "avconferenced",
+                inputActive: true,
+                outputActive: true
+            )
+        )
+        XCTAssertFalse(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: "com.apple.avconferenced",
+                executableName: "avconferenced",
+                inputActive: true,
+                outputActive: false
+            ),
+            "One-way Continuity mic capture must not open an automatic call."
+        )
+        XCTAssertFalse(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: "com.apple.avconferenced",
+                executableName: "avconferenced",
+                inputActive: false,
+                outputActive: true
+            ),
+            "Incoming ringtone playback without microphone input must not qualify."
+        )
+        XCTAssertFalse(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: "com.apple.avconferenced",
+                executableName: "avconferenced",
+                inputActive: false,
+                outputActive: false
+            )
+        )
+        XCTAssertTrue(
+            AppleConferencingAudioPolicy.permitsEvidenceSample(
+                audioProcessBundleID: "us.zoom.xos",
+                executableName: "zoom.us",
+                inputActive: true,
+                outputActive: false
+            )
+        )
+    }
+
+    func testAvconferencedOwnerResolutionAcrossPhoneFaceTimeBannerAndBothRunning() {
+        let notificationExtensions: [CallAudioVisibleRootResolution.RunningApplicationEntry] = [
+            .init(
+                pid: 36503,
+                bundleID: "com.apple.facetime.NotificationService",
+                localizedName: "FaceTimeNotificationService"
+            ),
+            .init(
+                pid: 36504,
+                bundleID: "com.apple.facetime.NotificationViewBridgeService",
+                localizedName: "FaceTimeNotificationViewBridgeService"
+            ),
+            .init(
+                pid: 36506,
+                bundleID: "com.apple.FaceTime.FaceTimeNotificationExtension",
+                localizedName: "FaceTimeNotificationExtension"
+            ),
+        ]
+        let phoneEntry = CallAudioVisibleRootResolution.RunningApplicationEntry(
+            pid: 36360,
+            bundleID: "com.apple.mobilephone",
+            localizedName: "Phone"
+        )
+        let faceTimeEntry = CallAudioVisibleRootResolution.RunningApplicationEntry(
+            pid: 400,
+            bundleID: "com.apple.FaceTime",
+            localizedName: "FaceTime"
+        )
+
+        // Live macOS 26 Phone.app call: Phone + FaceTimeNotification* extensions, no FaceTime.app.
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.resolveOwner(
+                daemonPID: 1176,
+                runningApplications: [phoneEntry] + notificationExtensions
+            ),
+            CallAudioApplicationIdentity(
+                rootPID: 36360,
+                bundleID: "com.apple.mobilephone",
+                kind: .native,
+                bundleIDIsSynthetic: false,
+                displayName: "Phone"
+            )
+        )
+
+        // FaceTime-only call.
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.resolveOwner(
+                daemonPID: 1176,
+                runningApplications: [faceTimeEntry] + notificationExtensions
+            ),
+            CallAudioApplicationIdentity(
+                rootPID: 400,
+                bundleID: "com.apple.FaceTime",
+                kind: .native,
+                bundleIDIsSynthetic: false,
+                displayName: "FaceTime"
+            )
+        )
+
+        // Banner-answered Continuity call without Phone.app or FaceTime.app open.
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.resolveOwner(
+                daemonPID: 1176,
+                runningApplications: notificationExtensions
+            ),
+            CallAudioApplicationIdentity(
+                rootPID: 1176,
+                bundleID: "com.apple.avconferenced",
+                kind: .generic,
+                bundleIDIsSynthetic: false,
+                displayName: "Phone / FaceTime"
+            )
+        )
+
+        // Both Phone.app and FaceTime.app running simultaneously -> honest ambiguous fallback.
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.resolveOwner(
+                daemonPID: 1176,
+                runningApplications: [phoneEntry, faceTimeEntry] + notificationExtensions
+            ),
+            CallAudioApplicationIdentity(
+                rootPID: 1176,
+                bundleID: "com.apple.avconferenced",
+                kind: .generic,
+                bundleIDIsSynthetic: false,
+                displayName: "Phone / FaceTime"
+            )
+        )
+    }
+
+    func testAppleConferencingExclusionsFailClosedAcrossDaemonAndApps() {
+        let family = [
+            "com.apple.mobilephone",
+            "com.apple.FaceTime",
+            "com.apple.avconferenced",
+        ]
+        for excludedMember in family {
+            let excluded: Set<String> = [excludedMember]
+            for owner in family {
+                XCTAssertTrue(
+                    AppleConferencingAudioPolicy.isExcluded(
+                        ownerBundleID: owner,
+                        excludedBundleIDs: excluded
+                    ),
+                    "Excluding \(excludedMember) must fail closed for \(owner)."
+                )
+            }
+            XCTAssertFalse(
+                AppleConferencingAudioPolicy.isExcluded(
+                    ownerBundleID: "us.zoom.xos",
+                    excludedBundleIDs: excluded
+                )
+            )
+        }
+
+        let phoneGroup = CallAudioApplicationGroup(
+            rootPID: 36360,
+            ownerBundleID: "com.apple.mobilephone",
+            ownerKind: .native,
+            ownerDisplayName: "Phone",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [143],
+            outputAudioObjectIDs: [143]
+        )
+        let daemonGroup = CallAudioApplicationGroup(
+            rootPID: 1176,
+            ownerBundleID: "com.apple.avconferenced",
+            ownerKind: .generic,
+            ownerDisplayName: "Phone / FaceTime",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [143],
+            outputAudioObjectIDs: [143]
+        )
+        let krispGroup = CallAudioApplicationGroup(
+            rootPID: 1274,
+            ownerBundleID: "ai.krisp.krispMac",
+            ownerKind: .generic,
+            ownerDisplayName: "krisp",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [153],
+            outputAudioObjectIDs: [153]
+        )
+
+        XCTAssertTrue(
+            CallAudioAutomaticAdmission.eligibleInputGroups(
+                from: [daemonGroup, krispGroup],
+                excludedBundleIDs: ["com.apple.mobilephone"]
+            ).isEmpty,
+            "Excluding Phone must block banner-answered avconferenced calls even with Krisp active."
+        )
+        XCTAssertEqual(
+            CallAudioAutomaticAdmission.eligibleInputGroups(
+                from: [phoneGroup, krispGroup],
+                excludedBundleIDs: []
+            ).map(\.ownerBundleID),
+            ["com.apple.mobilephone"]
+        )
+    }
+
+    func testAppleConferencingSuppressionKeySurvivesMidCallAppSwitchAndReleasesAfterStableIdle() {
+        let phoneGroup = CallAudioApplicationGroup(
+            rootPID: 36360,
+            ownerBundleID: "com.apple.mobilephone",
+            ownerKind: .native,
+            ownerDisplayName: "Phone",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [143],
+            outputAudioObjectIDs: [143]
+        )
+        let faceTimeGroup = CallAudioApplicationGroup(
+            rootPID: 400,
+            ownerBundleID: "com.apple.FaceTime",
+            ownerKind: .native,
+            ownerDisplayName: "FaceTime",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [143],
+            outputAudioObjectIDs: [143]
+        )
+        let daemonGroup = CallAudioApplicationGroup(
+            rootPID: 1176,
+            ownerBundleID: "com.apple.avconferenced",
+            ownerKind: .generic,
+            ownerDisplayName: "Phone / FaceTime",
+            inputActive: true,
+            outputActive: true,
+            memberCount: 1,
+            inputAudioObjectIDs: [143],
+            outputAudioObjectIDs: [143]
+        )
+
+        let phoneKey = CallAudioOwnerKey(group: phoneGroup)
+        let faceTimeKey = CallAudioOwnerKey(group: faceTimeGroup)
+        let daemonKey = CallAudioOwnerKey(group: daemonGroup)
+        XCTAssertEqual(phoneKey, daemonKey)
+        XCTAssertEqual(faceTimeKey, daemonKey)
+
+        // Dismissed Phone call remains suppressed after Phone.app closes (falls back to daemon).
+        var suppressed: [CallAudioOwnerKey: CallAudioSuppressedOwnerState] = [
+            phoneKey: CallAudioSuppressedOwnerState(fingerprint: "fp-call-1", idleSince: nil)
+        ]
+        XCTAssertTrue(
+            CallAudioAutomaticAdmission.unsuppressedInputGroups(
+                from: [daemonGroup],
+                excludedBundleIDs: [],
+                suppressedOwners: Set(suppressed.keys)
+            ).isEmpty
+        )
+
+        // Once avconferenced goes idle for >= 4s, the tombstone clears even though PID 1176 stays alive.
+        suppressed = CallAudioOwnerSuppressionBoundary.reconcile(
+            suppressed,
+            activeOwners: [],
+            now: 100
+        )
+        XCTAssertEqual(suppressed.count, 1)
+        suppressed = CallAudioOwnerSuppressionBoundary.reconcile(
+            suppressed,
+            activeOwners: [],
+            now: 104
+        )
+        XCTAssertTrue(suppressed.isEmpty)
+        XCTAssertEqual(
+            CallAudioAutomaticAdmission.unsuppressedInputGroups(
+                from: [phoneGroup],
+                excludedBundleIDs: [],
+                suppressedOwners: Set(suppressed.keys)
+            ).map(\.ownerBundleID),
+            ["com.apple.mobilephone"]
+        )
+    }
+
+    func testAppleConferencingOwnerTapAlwaysIncludesAvconferencedAndGuardsAgainstSilentWrapper() {
+        let liveMacOS26Processes: [CoreAudioProcessDescriptor] = [
+            .init(audioObjectID: 141, pid: 1036, bundleID: "com.apple.TelephonyUtilities", executableName: "callservicesd"),
+            .init(audioObjectID: 143, pid: 1176, bundleID: "com.apple.avconferenced", executableName: "avconferenced"),
+            .init(audioObjectID: 153, pid: 1274, bundleID: "ai.krisp.krispMac", executableName: "krisp"),
+            .init(audioObjectID: 171, pid: 36360, bundleID: "com.apple.mobilephone", executableName: "Phone"),
+            .init(audioObjectID: 172, pid: 36504, bundleID: "com.apple.facetime.NotificationViewBridgeService", executableName: "FaceTimeNotificationViewBridgeS"),
+            .init(audioObjectID: 173, pid: 36506, bundleID: "com.apple.FaceTime.FaceTimeNotificationExtension", executableName: "FaceTimeNotificationExtension"),
+        ]
+
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.tapProcessObjectIDs(
+                forOwnerBundleID: "com.apple.mobilephone",
+                processes: liveMacOS26Processes
+            ),
+            [143, 171]
+        )
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.tapProcessObjectIDs(
+                forOwnerBundleID: "com.apple.avconferenced",
+                processes: liveMacOS26Processes
+            ),
+            [143]
+        )
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.tapProcessObjectIDs(
+                forOwnerBundleID: "com.apple.FaceTime",
+                processes: liveMacOS26Processes
+            ),
+            [143]
+        )
+
+        // Closing Phone.app mid-call keeps avconferenced (143) without forcing a tap rebuild.
+        let afterPhoneClosed = liveMacOS26Processes.filter { $0.audioObjectID != 171 }
+        let afterCloseIDs = AppleConferencingAudioPolicy.tapProcessObjectIDs(
+            forOwnerBundleID: "com.apple.mobilephone",
+            processes: afterPhoneClosed
+        )
+        XCTAssertEqual(afterCloseIDs, [143])
+        XCTAssertFalse(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [143, 171],
+                currentObjectIDs: Set(afterCloseIDs)
+            )
+        )
+
+        // Mandatory Carrier Guard: never return only the silent Phone.app wrapper without avconferenced.
+        let withoutDaemon = liveMacOS26Processes.filter { $0.audioObjectID != 143 }
+        XCTAssertEqual(
+            AppleConferencingAudioPolicy.tapProcessObjectIDs(
+                forOwnerBundleID: "com.apple.mobilephone",
+                processes: withoutDaemon
+            ),
+            []
+        )
+
+        // If avconferenced restarts with a new AudioObjectID, the tap rebuilds immediately.
+        let restartedDaemon = [
+            CoreAudioProcessDescriptor(
+                audioObjectID: 205,
+                pid: 9999,
+                bundleID: "com.apple.avconferenced",
+                executableName: "avconferenced"
+            )
+        ]
+        let restartedIDs = AppleConferencingAudioPolicy.tapProcessObjectIDs(
+            forOwnerBundleID: "com.apple.mobilephone",
+            processes: restartedDaemon
+        )
+        XCTAssertEqual(restartedIDs, [205])
+        XCTAssertTrue(
+            SystemAudioOwnerTapPolicy.shouldRebuildOwnerTap(
+                tappedObjectIDs: [143, 171],
+                currentObjectIDs: Set(restartedIDs)
             )
         )
     }

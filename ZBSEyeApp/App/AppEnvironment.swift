@@ -37,12 +37,20 @@ private struct AutomaticCallContextEvidence: Equatable {
     ) -> AutomaticCallContextEvidence {
         var merged = self
         let currentIsSynthetic = Self.isSynthetic(sourceAppBundleID)
+        let currentIsAmbiguousConferencing =
+            sourceAppBundleID == AppleConferencingAudioPolicy.daemonBundleID
+        let incomingIsSpecificConferencingApp =
+            incomingBundleID == AppleConferencingAudioPolicy.phoneBundleID
+            || incomingBundleID == AppleConferencingAudioPolicy.faceTimeBundleID
         if incomingIsKnownCallSurface && !sourceIsKnownCallSurface {
             if let incomingBundleID {
                 merged.sourceAppBundleID = incomingBundleID
                 merged.sourceAppName = incomingName ?? merged.sourceAppName
             }
             merged.sourceIsKnownCallSurface = true
+        } else if currentIsAmbiguousConferencing && incomingIsSpecificConferencingApp {
+            merged.sourceAppBundleID = incomingBundleID
+            if let incomingName { merged.sourceAppName = incomingName }
         } else if sourceAppBundleID == nil || currentIsSynthetic {
             if let incomingBundleID,
                sourceAppBundleID == nil || !Self.isSynthetic(incomingBundleID) {
@@ -2730,9 +2738,11 @@ final class AppEnvironment {
                 let nowMs = msFromDate(Date())
                 let bundleID = evidence.microphoneOwnerBundleID
                     ?? evidence.surface?.ownerBundleID
-                let appName = evidence.microphoneOwnerDisplayName ?? bundleID.flatMap {
-                    NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
-                }
+                let appName = evidence.microphoneOwnerDisplayName
+                    ?? bundleID.flatMap {
+                        NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
+                            ?? AppleConferencingAudioPolicy.displayName(for: $0)
+                    }
                 let initialContext = AutomaticCallContextEvidence(
                     callID: callID,
                     detectorFingerprint: fingerprint,
@@ -2821,10 +2831,12 @@ final class AppEnvironment {
                 let bundleID = evidence.microphoneOwnerBundleID
                     ?? evidence.surface?.ownerBundleID
                     ?? automaticCallBanner?.sourceAppBundleID
-                let appName = evidence.microphoneOwnerDisplayName ?? bundleID.flatMap {
-                    NSRunningApplication.runningApplications(withBundleIdentifier: $0)
-                        .first?.localizedName
-                } ?? automaticCallBanner?.sourceAppName
+                let appName = evidence.microphoneOwnerDisplayName
+                    ?? bundleID.flatMap {
+                        NSRunningApplication.runningApplications(withBundleIdentifier: $0)
+                            .first?.localizedName
+                            ?? AppleConferencingAudioPolicy.displayName(for: $0)
+                    } ?? automaticCallBanner?.sourceAppName
                 let baseline = automaticCallContextEvidence.flatMap {
                     $0.callID == callID ? $0 : nil
                 } ?? AutomaticCallContextEvidence(
@@ -2846,14 +2858,19 @@ final class AppEnvironment {
                 if enriched != automaticCallContextEvidence,
                    let callRepository {
                     do {
+                        let upgradedAmbiguousConferencing =
+                            baseline.sourceAppBundleID == AppleConferencingAudioPolicy.daemonBundleID
+                            && (enriched.sourceAppBundleID == AppleConferencingAudioPolicy.phoneBundleID
+                                || enriched.sourceAppBundleID == AppleConferencingAudioPolicy.faceTimeBundleID)
                         try await callRepository.enrichAutomaticCallContext(
                             callID: callID,
                             detectorFingerprint: fingerprint,
                             sourceAppBundleID: enriched.sourceAppBundleID,
                             sourceAppName: enriched.sourceAppName,
                             trustedOriginHost: enriched.trustedOriginHost,
-                            replaceExistingSource: incomingIsKnownCallSurface
-                                && !baseline.sourceIsKnownCallSurface,
+                            replaceExistingSource: (incomingIsKnownCallSurface
+                                && !baseline.sourceIsKnownCallSurface)
+                                || upgradedAmbiguousConferencing,
                             nowMs: msFromDate(Date())
                         )
                         if calls.snapshot.callID == callID,
@@ -4826,6 +4843,7 @@ final class AppEnvironment {
         let startedAtMs = Self.epochMs()
         let ownerAppName = ownerBundleID.flatMap {
             NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.localizedName
+                ?? AppleConferencingAudioPolicy.displayName(for: $0)
         }
         let session = try await OverflowCallSession(
             spool: overflowSpool,

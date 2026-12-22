@@ -19,6 +19,7 @@ enum CallSurfaceCatalog {
         "us.zoom",
         "com.microsoft.teams",
         "com.apple.FaceTime",
+        "com.apple.mobilephone",
         "com.hnc.Discord",
         "com.tinyspeck.slack",
         "com.cisco.webex",
