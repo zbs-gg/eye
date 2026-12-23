@@ -107,6 +107,7 @@ actor FramePipeline {
     private var ensureOwnershipWaiters: [CheckedContinuation<Void, Never>] = []
     private var nextStreamGeneration: Int64 = 0
     private var controlRevision: UInt64 = 0
+    private var lastPrivacyInventoryIncompleteSummary: String?
 
     init(
         config: CaptureConfig,
@@ -392,7 +393,10 @@ actor FramePipeline {
             )
             guard contentEpoch.contains(expectedEpoch),
                   await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                    == protectedApplicationSnapshot else {
+                    == protectedApplicationSnapshot,
+                  await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                    userIgnoredApplicationSnapshot
+                  ) else {
                 invalidateAfterPrivacyApplicationChange()
                 _ = await stopPersistentStream(clearHashes: false)
                 throw CaptureError.staleGeneration
@@ -422,12 +426,23 @@ actor FramePipeline {
             ), CaptureSessionPolicy.contentCoversUserIgnoredApplications(
                 expected: userIgnoredApplicationSnapshot, represented: representedIgnored
             ) else {
+                let summary = CaptureSessionPolicy.missingAttestedApplicationSummary(
+                    expectedProtected: protectedApplicationSnapshot,
+                    representedProtected: representedProtected,
+                    expectedIgnored: userIgnoredApplicationSnapshot,
+                    representedIgnored: representedIgnored
+                )
+                if summary != lastPrivacyInventoryIncompleteSummary {
+                    lastPrivacyInventoryIncompleteSummary = summary
+                    Log.capture.error("privacy_inventory_incomplete missing=\(summary, privacy: .public)")
+                }
                 invalidateAfterPrivacyApplicationChange()
                 guard await stopPersistentStream(clearHashes: false) else {
                     throw CaptureError.streamStopUnconfirmed
                 }
                 throw CaptureError.privacyInventoryIncomplete
             }
+            lastPrivacyInventoryIncompleteSummary = nil
             let excludedIdentities = Set(excludedApplications.map(Self.filterIdentity))
 
 
@@ -787,7 +802,10 @@ actor FramePipeline {
               activeStream?.generation == active.generation else { return nil }
 
         guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot else {
+                == protectedApplicationSnapshot,
+              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                userIgnoredApplicationSnapshot
+              ) else {
             _ = await invalidateContent()
             return nil
         }
@@ -811,7 +829,10 @@ actor FramePipeline {
         if isDup {
             guard contentEpoch.contains(expectedEpoch) else { return nil }
             guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                    == protectedApplicationSnapshot else {
+                    == protectedApplicationSnapshot,
+                  await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                    userIgnoredApplicationSnapshot
+                  ) else {
                 _ = await invalidateContent()
                 return nil
             }
@@ -824,7 +845,10 @@ actor FramePipeline {
         try Task.checkCancellation()
         guard let heic = encodeHEIC(ciImage) else { throw CaptureError.encodeFailed }
         guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot else {
+                == protectedApplicationSnapshot,
+              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                userIgnoredApplicationSnapshot
+              ) else {
             _ = await invalidateContent()
             return nil
         }
@@ -842,7 +866,10 @@ actor FramePipeline {
         try Task.checkCancellation()
         guard contentEpoch.contains(expectedEpoch) else { return nil }
         guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot else {
+                == protectedApplicationSnapshot,
+              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                userIgnoredApplicationSnapshot
+              ) else {
             _ = await invalidateContent()
             return nil
         }

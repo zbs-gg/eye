@@ -280,6 +280,18 @@ final class CaptureHealthControllerTests: XCTestCase {
         controller.coverageDidClose(try! XCTUnwrap(close), nowMs: 5)
         XCTAssertEqual(controller.snapshot.legs[.systemAudio]?.state, .healthy)
     }
+
+    func testNativeScreenshotPrioritySuppressesStartupTimeout() {
+        var effects: [CaptureHealthEffect] = []
+        let controller = CaptureHealthController(nowMs: 0) { effects.append($0) }
+        controller.setNativeScreenshotPriority(true, nowMs: 1_000)
+
+        controller.checkScreenStartupTimeout(nowMs: 30_000)
+
+        XCTAssertTrue(effects.isEmpty)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.state, .suspended)
+        XCTAssertEqual(controller.snapshot.legs[.screen]?.reason, .nativeScreenshot)
+    }
 }
 
 private extension Array where Element == CaptureHealthEffect {

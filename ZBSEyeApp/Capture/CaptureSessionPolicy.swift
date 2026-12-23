@@ -40,7 +40,21 @@ struct UserIgnoredCaptureApplicationIdentity: Hashable, Sendable {
     let bundleIdentifier: String
 }
 
-typealias UserIgnoredCaptureApplicationSnapshot = Set<UserIgnoredCaptureApplicationIdentity>
+struct UserIgnoredCaptureApplicationSnapshot: Sendable, Equatable {
+    let applications: Set<UserIgnoredCaptureApplicationIdentity>
+    // nil means enumeration failed: no windowless-process exemption is allowed.
+    var windows: Set<ProtectedCaptureWindowIdentity>? = nil
+
+    init(
+        applications: Set<UserIgnoredCaptureApplicationIdentity>,
+        windows: Set<ProtectedCaptureWindowIdentity>? = nil
+    ) {
+        self.applications = applications
+        self.windows = windows
+    }
+
+    static let empty = UserIgnoredCaptureApplicationSnapshot(applications: [], windows: [])
+}
 
 /// Exact app identity used by the ScreenCaptureKit privacy filter.
 struct ScreenCaptureFilterApplication: Hashable, Sendable {
@@ -246,6 +260,34 @@ enum CaptureSessionPolicy {
         return result
     }
 
+    /// Snapshot running user-ignored apps together with an independent all-window
+    /// WindowServer inventory so dormant windowless helpers do not deadlock
+    /// ScreenCaptureKit attestation.
+    @MainActor
+    static func userIgnoredApplicationSnapshot(
+        applications: Set<UserIgnoredCaptureApplicationIdentity>
+    ) -> UserIgnoredCaptureApplicationSnapshot {
+        guard !applications.isEmpty else { return .empty }
+        let ignoredPIDs = Set(applications.map(\.processIdentifier))
+        let windowRows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        let windows = protectedWindowInventory(rows: windowRows, protectedPIDs: ignoredPIDs)
+        return UserIgnoredCaptureApplicationSnapshot(
+            applications: applications,
+            windows: windows
+        )
+    }
+
+    @MainActor
+    static func userIgnoredWindowInventoryMatches(
+        _ expected: UserIgnoredCaptureApplicationSnapshot
+    ) -> Bool {
+        guard !expected.applications.isEmpty else { return true }
+        let ignoredPIDs = Set(expected.applications.map(\.processIdentifier))
+        let windowRows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        let currentWindows = protectedWindowInventory(rows: windowRows, protectedPIDs: ignoredPIDs)
+        return currentWindows == expected.windows
+    }
+
     /// Unknown/omitted processes never enter the inclusion list. Check both
     /// SCK metadata and the independent NSWorkspace privacy snapshot so a
     /// missing or inconsistent bundle/name cannot admit a protected PID.
@@ -266,24 +308,27 @@ enum CaptureSessionPolicy {
               !protectedSnapshot.applications.contains(where: {
                 $0.processIdentifier == application.processIdentifier
               }),
-              !ignoredSnapshot.contains(where: {
+              !ignoredSnapshot.applications.contains(where: {
                 $0.processIdentifier == application.processIdentifier
               }) else { return false }
         return true
     }
 
-    /// Require exact process exclusion for every protected surface. The one
-    /// observed SCK omission, dormant LocalAuthentication UIAgent, can be absent
-    /// only when independent all-window evidence proves it owns no window.
+    /// Require exact process exclusion for every protected surface. A dormant
+    /// protected process (e.g. loginwindow or coreautha) may be absent from SCK
+    /// only when an independent all-window WindowServer inventory positively
+    /// proves that exact PID owns no windows, including offscreen windows.
     /// The complete snapshot (including window IDs) is reattested around every
-    /// asynchronous capture stage and before storage. User exclusions never
-    /// receive this exemption.
+    /// asynchronous capture stage and before storage.
     static func contentCoversProtectedApplications(
         expected: ProtectedCaptureApplicationSnapshot,
         represented: Set<ProtectedCaptureApplicationIdentity>
     ) -> Bool {
         expected.applications.allSatisfy { expectedApplication in
-            if expectedApplication.bundleIdentifier == "com.apple.localauthentication.uiagent",
+            if isProtectedCaptureSurface(
+                bundleId: expectedApplication.bundleIdentifier,
+                appName: expectedApplication.applicationName
+            ),
                let windows = expected.windows,
                !windows.contains(where: { $0.processIdentifier == expectedApplication.processIdentifier }) {
                 return true
@@ -302,10 +347,69 @@ enum CaptureSessionPolicy {
 
     /// Exact PID + bundle matching keeps PID reuse and sibling helpers from
     /// satisfying an exclusion attestation built for a different process.
+    /// A dormant user-ignored process may be absent from SCK only when a
+    /// verified all-window WindowServer inventory proves that exact PID owns
+    /// no windows (including offscreen windows).
     static func contentCoversUserIgnoredApplications(
         expected: UserIgnoredCaptureApplicationSnapshot,
-        represented: UserIgnoredCaptureApplicationSnapshot
+        represented: Set<UserIgnoredCaptureApplicationIdentity>
     ) -> Bool {
-        expected.isSubset(of: represented)
+        expected.applications.allSatisfy { expectedApplication in
+            if let windows = expected.windows,
+               !windows.contains(where: { $0.processIdentifier == expectedApplication.processIdentifier }) {
+                return true
+            }
+            return represented.contains(expectedApplication)
+        }
+    }
+
+    /// Anonymized diagnostic summary for `Log.capture.error` when attestation
+    /// fails. Never includes window titles or private content.
+    static func missingAttestedApplicationSummary(
+        expectedProtected: ProtectedCaptureApplicationSnapshot,
+        representedProtected: Set<ProtectedCaptureApplicationIdentity>,
+        expectedIgnored: UserIgnoredCaptureApplicationSnapshot,
+        representedIgnored: Set<UserIgnoredCaptureApplicationIdentity>
+    ) -> String {
+        var missing: [String] = []
+        for expectedApplication in expectedProtected.applications {
+            let covered = contentCoversProtectedApplications(
+                expected: ProtectedCaptureApplicationSnapshot(
+                    revision: expectedProtected.revision,
+                    applications: [expectedApplication],
+                    windows: expectedProtected.windows
+                ),
+                represented: representedProtected
+            )
+            guard !covered else { continue }
+            let label = expectedApplication.bundleIdentifier
+                ?? expectedApplication.applicationName
+                ?? "unknown"
+            let windowStatus = expectedProtected.windows.map { windows in
+                let count = windows.filter {
+                    $0.processIdentifier == expectedApplication.processIdentifier
+                }.count
+                return "\(count)"
+            } ?? "unknown"
+            missing.append("protected:\(label)(windows=\(windowStatus))")
+        }
+        for expectedApplication in expectedIgnored.applications {
+            let covered = contentCoversUserIgnoredApplications(
+                expected: UserIgnoredCaptureApplicationSnapshot(
+                    applications: [expectedApplication],
+                    windows: expectedIgnored.windows
+                ),
+                represented: representedIgnored
+            )
+            guard !covered else { continue }
+            let windowStatus = expectedIgnored.windows.map { windows in
+                let count = windows.filter {
+                    $0.processIdentifier == expectedApplication.processIdentifier
+                }.count
+                return "\(count)"
+            } ?? "unknown"
+            missing.append("ignored:\(expectedApplication.bundleIdentifier)(windows=\(windowStatus))")
+        }
+        return missing.sorted().joined(separator: ",")
     }
 }

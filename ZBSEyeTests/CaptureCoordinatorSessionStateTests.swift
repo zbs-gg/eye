@@ -270,7 +270,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         XCTAssertTrue(pipeline.contains("excludingApplications: excludedApplications, exceptingWindows: []"))
         XCTAssertTrue(pipeline.contains("activeStream.excludedApplications != excludedIdentities"))
         XCTAssertTrue(pipeline.contains("ContinuousClock.now - cachedContentAt"))
-        XCTAssertTrue(policy.contains("expected.isSubset(of: represented)"))
+        XCTAssertTrue(policy.contains("return represented.contains(expectedApplication)"))
         XCTAssertFalse(pipeline.contains("including: includedApplications"))
         XCTAssertTrue(pipeline.contains("throw CaptureError.privacyInventoryIncomplete"))
         XCTAssertTrue(pipeline.contains("CaptureSessionPolicy.contentCoversProtectedApplications("))
@@ -294,7 +294,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         XCTAssertTrue(pipeline.contains("processIdentifier: Int32(app.processID)"))
         XCTAssertTrue(pipeline.contains("bundleIdentifier: app.bundleIdentifier"))
         XCTAssertTrue(
-            policy.contains("typealias UserIgnoredCaptureApplicationSnapshot = Set<UserIgnoredCaptureApplicationIdentity>")
+            policy.contains("struct UserIgnoredCaptureApplicationSnapshot: Sendable, Equatable")
         )
         XCTAssertFalse(
             policy.contains("representedBundleIdentifiers.isSuperset"),

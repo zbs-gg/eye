@@ -251,6 +251,13 @@ final class CaptureHealthController {
         apply(reducer.reduce(.observation(observation), at: nowMs))
     }
 
+    func checkScreenStartupTimeout(nowMs: Int64) {
+        guard nativeScreenshotStartedAtMs == nil,
+              !screenLocked,
+              pendingCoverageOpens[.screen] == nil else { return }
+        apply(reducer.reduce(.screenStartupTimeoutCheck, at: nowMs))
+    }
+
     func coverageDidOpen(_ open: CaptureCoverageOpen, nowMs: Int64) {
         if pendingCoverageOpens[open.leg] == open {
             pendingCoverageOpens[open.leg] = nil

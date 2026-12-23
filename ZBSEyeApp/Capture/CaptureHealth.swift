@@ -14,7 +14,8 @@ enum CaptureError: Error, Equatable {
     /// durable, bounded recovery path instead of leaving a green status behind.
     var healthFailureReason: CaptureHealthReason? {
         switch self {
-        case .staleGeneration, .privacyInventoryIncomplete: nil
+        case .staleGeneration: nil
+        case .privacyInventoryIncomplete: .privacyInventoryIncomplete
         case .streamStartFailed, .streamUpdateFailed, .streamStopUnconfirmed: .screenStreamStopped
         case .noDisplay, .noShareableApplications, .encodeFailed: .screenRequestFailed
         }
@@ -68,6 +69,7 @@ enum CaptureHealthReason: String, Codable, Sendable, Equatable {
     case selfAppExcluded
     case systemAudioDisabled
     case permissionMissing
+    case privacyInventoryIncomplete
     case screenProgressUnverified
     case screenRequestFailed
     case screenRequestTimedOut
@@ -233,6 +235,7 @@ enum CaptureHealthEvent: Sendable, Equatable {
     case coverageClosed(CaptureCoverageClose)
     case coverageClosePersistenceFailed(CaptureCoverageClose)
     case repairRequested(CaptureLeg)
+    case screenStartupTimeoutCheck
 }
 
 /// Pure state machine for capture truth. Runtime owners execute returned effects;
@@ -241,6 +244,7 @@ struct CaptureHealthReducer: Sendable, Equatable {
     struct Configuration: Sendable, Equatable {
         var staleObservationCount = 3
         var retryDelaysMs: [Int64] = [1_000, 3_000, 10_000]
+        var startupVerificationTimeoutMs: Int64 = 15_000
     }
 
     private enum RecoveryOrigin: Sendable, Equatable {
@@ -384,9 +388,30 @@ struct CaptureHealthReducer: Sendable, Equatable {
             effects = failCoverageClosePersistence(close, at: nowMs)
         case .repairRequested(let leg):
             effects = beginUserRetry(for: leg, at: nowMs)
+        case .screenStartupTimeoutCheck:
+            effects = checkScreenStartupTimeout(at: nowMs)
         }
         recomputeAggregate()
         return effects
+    }
+
+    private mutating func checkScreenStartupTimeout(at nowMs: Int64) -> [CaptureHealthEffect] {
+        guard isRequested(.screen),
+              snapshot.permissions[.screen] == .granted,
+              snapshot.suspension == nil,
+              episodes[.screen] == nil,
+              let screen = snapshot.legs[.screen],
+              screen.state == .healthy,
+              screen.reason == .awaitingVerifiedProgress,
+              nowMs - screen.stateSinceMs >= configuration.startupVerificationTimeoutMs else {
+            return []
+        }
+        return openEpisode(
+            leg: .screen,
+            reason: .screenProgressUnverified,
+            origin: .failure,
+            startMs: screen.stateSinceMs
+        )
     }
 
     private mutating func consume(_ observation: CaptureObservation, at nowMs: Int64) -> [CaptureHealthEffect] {

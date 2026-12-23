@@ -477,6 +477,9 @@ final class CaptureCoordinator {
         applySessionGate(gate)
         guard gate.isOpen else { return }
         guard CaptureSessionPolicy.mayCapture(screenLocked: screenLocked) else { return }
+        if diskOK(), lastProtectedSystemShell == nil {
+            healthController.checkScreenStartupTimeout(nowMs: Self.epochMs())
+        }
         // idle: no input longer than the threshold → a RARE mode (a frame once per idleCaptureInterval), not a full stop:
         // "record everything" includes input-free incoming — reading, video, arriving messages.
         // This is HEALTH, not a failure — we keep the heartbeat, otherwise the UI after lunch would scream "capture died".
@@ -727,15 +730,16 @@ final class CaptureCoordinator {
     private static func userIgnoredApplicationSnapshot(
         from inventory: Set<CapturePrivacyApplicationIdentity>
     ) -> UserIgnoredCaptureApplicationSnapshot {
-        Set(inventory.compactMap { identity in
+        let applications = Set(inventory.compactMap { identity in
             guard case let .ignored(processIdentifier, bundleIdentifier) = identity else {
-                return nil
+                return nil as UserIgnoredCaptureApplicationIdentity?
             }
             return UserIgnoredCaptureApplicationIdentity(
                 processIdentifier: processIdentifier,
                 bundleIdentifier: bundleIdentifier
             )
         })
+        return CaptureSessionPolicy.userIgnoredApplicationSnapshot(applications: applications)
     }
 
     // MARK: cycle
@@ -926,10 +930,6 @@ final class CaptureCoordinator {
                 return
             }
         } catch let captureError as CaptureError {
-            if captureError == .privacyInventoryIncomplete {
-                healthController.recordScreenIntentional(.privacyExcluded, nowMs: Self.epochMs())
-                return
-            }
             guard let reason = captureError.healthFailureReason else { return }
             healthController.recordScreenPipelineFailure(reason, nowMs: Self.epochMs())
             Log.capture.error("screen_stream_cycle_failed reason=\(String(describing: captureError), privacy: .public)")
@@ -941,7 +941,10 @@ final class CaptureCoordinator {
         }
         guard let frame else { return }
         guard CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot else {
+                == protectedApplicationSnapshot,
+              CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
+                userIgnoredApplicationSnapshot
+              ) else {
             revokeCaptureForStreamTopologyChange(.contentTopologyChanged)
             let drained = await pipeline.invalidateContent()
             if !drained {
@@ -1010,10 +1013,6 @@ final class CaptureCoordinator {
         } catch is CancellationError {
             return false
         } catch let captureError as CaptureError {
-            if captureError == .privacyInventoryIncomplete {
-                healthController.recordScreenIntentional(.privacyExcluded, nowMs: Self.epochMs())
-                return false
-            }
             guard let reason = captureError.healthFailureReason else { return false }
             healthController.recordScreenPipelineFailure(reason, nowMs: Self.epochMs())
             Log.capture.error("screen_stream_reconcile_failed reason=\(String(describing: captureError), privacy: .public)")

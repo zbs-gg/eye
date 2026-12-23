@@ -37,7 +37,9 @@ struct CaptureRepairPresentation: Sendable, Equatable {
             state = .repairRequired
             affectedLegs = repair
             title = String(localized: "Capture needs repair")
-            detail = String(localized: "ZBS Eye stopped automatic retries. Your recording choice and existing history are safe.")
+            detail = snapshot.legs[.screen]?.reason == .privacyInventoryIncomplete
+                ? String(localized: "macOS did not report a protected or excluded app to ScreenCaptureKit, so ZBS Eye paused screen capture to protect privacy. Your history is safe.")
+                : String(localized: "ZBS Eye stopped automatic retries. Your recording choice and existing history are safe.")
             actionTitle = String(localized: "Repair Capture")
             guidance = [
                 String(localized: "Try the Eye-owned repair once."),

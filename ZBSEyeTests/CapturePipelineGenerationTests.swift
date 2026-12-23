@@ -214,11 +214,15 @@ final class CapturePipelineGenerationTests: XCTestCase {
         )
 
         XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(
-            expected: [ignored],
+            expected: .init(applications: [ignored], windows: nil),
+            represented: []
+        ))
+        XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(
+            expected: .init(applications: [ignored], windows: [.init(processIdentifier: 42, windowIdentifier: 100)]),
             represented: []
         ))
         XCTAssertTrue(CaptureSessionPolicy.contentCoversUserIgnoredApplications(
-            expected: [ignored],
+            expected: .init(applications: [ignored], windows: [.init(processIdentifier: 42, windowIdentifier: 100)]),
             represented: [ignored]
         ))
     }
@@ -238,7 +242,7 @@ final class CapturePipelineGenerationTests: XCTestCase {
         )
 
         XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(
-            expected: [expected],
+            expected: .init(applications: [expected], windows: nil),
             represented: [reusedPID, siblingProcess]
         ))
     }

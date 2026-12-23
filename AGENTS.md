@@ -139,13 +139,15 @@ CLI modes (single binary): `--mcp-read-only` (new least-privilege MCP setup), le
   "we beat Electron". OCR is an equal path, not a rare fallback.
 - **Use display capture with attested exclusions.** Positive app/window inclusion makes macOS replace
   application title-bar buttons with purple sharing controls; do not reintroduce it as an automatic fallback.
-  Keep exact SCK process exclusions for protected surfaces and every user-ignored process. The observed
-  dormant `com.apple.localauthentication.uiagent` omission is accepted only when an independent, successful
+  Keep exact SCK process exclusions for protected surfaces and every user-ignored process. A dormant
+  protected or user-ignored process omitted by SCK (e.g. `com.apple.loginwindow` after reboot or
+  `com.apple.localauthentication.uiagent`) is accepted only when an independent, successful
   **all-window** WindowServer inventory proves that exact PID has no windows, including offscreen windows.
-  Failed/malformed/empty window enumeration is unknown, never evidence of absence. No other protected
-  process or explicit user exclusion receives this exemption. Protected window IDs are part of the snapshot
-  reattested before/after asynchronous capture and before writing; a changed snapshot invalidates the stream
-  and discards work. An unrepresentable private window pauses capture instead of exhausting repair retries.
+  Failed/malformed/empty window enumeration is unknown, never evidence of absence. Protected and
+  user-ignored window IDs are part of the snapshot reattested before/after asynchronous capture and
+  before writing; a changed snapshot invalidates the stream and discards work. An unrepresentable
+  private window logs an anonymized summary and enters honest recovery/repair (`privacyInventoryIncomplete`)
+  instead of masquerading as a healthy intentional skip.
   Refresh SCK inventory within 30 seconds and rebind when exclusions change. The live dot requires fresh
   verified compositor progress; `Last saved` advances only after a committed Timeline write.
 - **Static pixels are healthy.** The persistent stream proves liveness from current complete/idle compositor

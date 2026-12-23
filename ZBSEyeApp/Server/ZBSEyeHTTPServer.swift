@@ -147,7 +147,7 @@ actor ZBSEyeHTTPServer {
                 APIDTO.Health(
                     status: healthy ? "ok" : "degraded",
                     version: deps.version,
-                    capturing: cap && storage.canRecordLocally && capture.aggregate != .repairRequired,
+                    capturing: cap && storage.canRecordLocally && capture.aggregate != .repairRequired && capture.aggregate != .permissionBlocked,
                     proof: proof,
                     captureState: capture.aggregate.rawValue,
                     storageState: storage.phase.rawValue,

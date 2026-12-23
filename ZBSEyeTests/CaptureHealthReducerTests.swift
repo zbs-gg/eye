@@ -459,6 +459,64 @@ final class CaptureHealthReducerTests: XCTestCase {
         _ = reducer.reduce(.permissionChanged(.screen, .granted), at: 202)
         XCTAssertEqual(reducer.snapshot.legs[.screen]?.state, .recovering)
     }
+
+    func testPrivacyInventoryIncompleteOpensCoverageGapAndEndsRepairRequired() throws {
+        var reducer = CaptureHealthReducer(nowMs: 0)
+        let openEffects = reducer.reduce(
+            .observation(.failure(leg: .screen, generation: 0, reason: .privacyInventoryIncomplete)),
+            at: 1_000
+        )
+        let open = try XCTUnwrap(openEffects.compactMap(\.coverageOpen).first)
+        XCTAssertEqual(open.reason, .privacyInventoryIncomplete)
+
+        let firstAttempt = try XCTUnwrap(reducer.reduce(.coverageOpened(open), at: 1_010).compactMap(\.recoveryAttempt).first)
+        XCTAssertEqual(reducer.snapshot.legs[.screen]?.state, .recovering)
+        XCTAssertEqual(reducer.snapshot.legs[.screen]?.reason, .privacyInventoryIncomplete)
+
+        let secondAttempt = try XCTUnwrap(reducer.reduce(
+            .recoveryAttemptFailed(leg: .screen, generation: firstAttempt.generation, reason: .privacyInventoryIncomplete),
+            at: 2_010
+        ).compactMap(\.recoveryAttempt).first)
+        let thirdAttempt = try XCTUnwrap(reducer.reduce(
+            .recoveryAttemptFailed(leg: .screen, generation: secondAttempt.generation, reason: .privacyInventoryIncomplete),
+            at: 5_010
+        ).compactMap(\.recoveryAttempt).first)
+        let exhausted = reducer.reduce(
+            .recoveryAttemptFailed(leg: .screen, generation: thirdAttempt.generation, reason: .privacyInventoryIncomplete),
+            at: 15_010
+        )
+        XCTAssertTrue(exhausted.isEmpty)
+        XCTAssertEqual(reducer.snapshot.aggregate, .repairRequired)
+        XCTAssertEqual(reducer.snapshot.legs[.screen]?.reason, .privacyInventoryIncomplete)
+    }
+
+    func testAwaitingVerifiedProgressTimesOutIntoDurableRecovery() throws {
+        var reducer = CaptureHealthReducer(nowMs: 1_000)
+        XCTAssertTrue(reducer.reduce(.observation(.init(
+            leg: .screen, generation: 0, kind: .intentional(.userIdle), fingerprint: nil, context: nil
+        )), at: 5_000).isEmpty)
+        XCTAssertTrue(reducer.reduce(.screenStartupTimeoutCheck, at: 15_999).isEmpty)
+
+        let effects = reducer.reduce(.screenStartupTimeoutCheck, at: 16_000)
+        let open = try XCTUnwrap(effects.compactMap(\.coverageOpen).first)
+        XCTAssertEqual(open.reason, .screenProgressUnverified)
+        XCTAssertEqual(open.startMs, 1_000)
+
+        let attemptEffects = reducer.reduce(.coverageOpened(open), at: 16_010)
+        XCTAssertNotNil(attemptEffects.compactMap(\.recoveryAttempt).first)
+        XCTAssertEqual(reducer.snapshot.legs[.screen]?.state, .recovering)
+    }
+
+    func testAwaitingVerifiedProgressTimeoutRespectsSuspensionAndPause() {
+        var suspended = CaptureHealthReducer(nowMs: 0)
+        _ = suspended.reduce(.suspensionChanged(.locked), at: 1_000)
+        XCTAssertTrue(suspended.reduce(.screenStartupTimeoutCheck, at: 30_000).isEmpty)
+        XCTAssertEqual(suspended.snapshot.legs[.screen]?.state, .suspended)
+
+        var paused = CaptureHealthReducer(nowMs: 0, intent: .init(screenEnabled: false, systemAudioEnabled: false))
+        XCTAssertTrue(paused.reduce(.screenStartupTimeoutCheck, at: 30_000).isEmpty)
+        XCTAssertEqual(paused.snapshot.legs[.screen]?.state, .paused)
+    }
 }
 
 private extension CaptureObservation {

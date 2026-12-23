@@ -24,22 +24,56 @@ final class CaptureSessionPolicyTests: XCTestCase {
             revision: 1, applications: [helper],
             windows: [.init(processIdentifier: 101, windowIdentifier: 201)]
         ))
-        // An explicit user exclusion always requires the exact SCK process.
+        // An explicit user exclusion with unknown window state always requires the exact SCK process.
         XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(
-            expected: [.init(processIdentifier: 101, bundleIdentifier: "com.apple.localauthentication.uiagent")],
+            expected: .init(applications: [.init(processIdentifier: 101, bundleIdentifier: "com.apple.localauthentication.uiagent")]),
             represented: []
         ))
     }
 
-    func testWindowlessExemptionDoesNotApplyToOtherProtectedProcesses() {
-        for bundle in ["com.apple.loginwindow", "com.apple.securityagent", "com.apple.screensaver.engine"] {
-            let snapshot = ProtectedCaptureApplicationSnapshot(
+    func testWindowlessExemptionCoversDormantProtectedProcessesOnlyWithAllWindowProof() {
+        for bundle in [
+            "com.apple.loginwindow",
+            "com.apple.securityagent",
+            "com.apple.screensaver.engine",
+            "com.apple.localauthentication.uiagent",
+        ] {
+            let identity = ProtectedCaptureApplicationIdentity(bundleIdentifier: bundle, applicationName: nil, processIdentifier: 101)
+            let unknown = ProtectedCaptureApplicationSnapshot(revision: 1, applications: [identity], windows: nil)
+            XCTAssertFalse(CaptureSessionPolicy.contentCoversProtectedApplications(expected: unknown, represented: []), bundle)
+
+            let dormant = ProtectedCaptureApplicationSnapshot(revision: 1, applications: [identity], windows: [])
+            XCTAssertTrue(CaptureSessionPolicy.contentCoversProtectedApplications(expected: dormant, represented: []), bundle)
+
+            let windowed = ProtectedCaptureApplicationSnapshot(
                 revision: 1,
-                applications: [.init(bundleIdentifier: bundle, applicationName: nil, processIdentifier: 101)],
-                windows: []
+                applications: [identity],
+                windows: [.init(processIdentifier: 101, windowIdentifier: 300)]
             )
-            XCTAssertFalse(CaptureSessionPolicy.contentCoversProtectedApplications(expected: snapshot, represented: []))
+            XCTAssertFalse(CaptureSessionPolicy.contentCoversProtectedApplications(expected: windowed, represented: []), bundle)
+            XCTAssertTrue(CaptureSessionPolicy.contentCoversProtectedApplications(expected: windowed, represented: [identity]), bundle)
+            XCTAssertNotEqual(dormant, windowed)
         }
+    }
+
+    func testWindowlessUserIgnoredExemptionRequiresAllWindowProofAndFailsClosedWhenWindowed() {
+        let ignored = UserIgnoredCaptureApplicationIdentity(
+            processIdentifier: 501,
+            bundleIdentifier: "com.1password.1password"
+        )
+        let unknown = UserIgnoredCaptureApplicationSnapshot(applications: [ignored], windows: nil)
+        XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(expected: unknown, represented: []))
+
+        let dormant = UserIgnoredCaptureApplicationSnapshot(applications: [ignored], windows: [])
+        XCTAssertTrue(CaptureSessionPolicy.contentCoversUserIgnoredApplications(expected: dormant, represented: []))
+
+        let windowed = UserIgnoredCaptureApplicationSnapshot(
+            applications: [ignored],
+            windows: [.init(processIdentifier: 501, windowIdentifier: 777)]
+        )
+        XCTAssertFalse(CaptureSessionPolicy.contentCoversUserIgnoredApplications(expected: windowed, represented: []))
+        XCTAssertTrue(CaptureSessionPolicy.contentCoversUserIgnoredApplications(expected: windowed, represented: [ignored]))
+        XCTAssertNotEqual(dormant, windowed)
     }
 
     func testIndependentWindowInventoryIncludesOffscreenAndFailsClosed() {
@@ -69,13 +103,13 @@ final class CaptureSessionPolicyTests: XCTestCase {
         )
         XCTAssertFalse(CaptureSessionPolicy.contentCoversProtectedApplications(expected: snapshot, represented: []))
         XCTAssertTrue(CaptureSessionPolicy.mayIncludeApplication(
-            editor, excludedBundleIDs: [], protectedSnapshot: snapshot, ignoredSnapshot: []
+            editor, excludedBundleIDs: [], protectedSnapshot: snapshot, ignoredSnapshot: .empty
         ))
         // The same missing process can later appear with incomplete SCK metadata.
         // Its independent PID attestation still prevents its admission.
         XCTAssertFalse(CaptureSessionPolicy.mayIncludeApplication(
             .init(processIdentifier: 101, bundleIdentifier: "", applicationName: ""),
-            excludedBundleIDs: [], protectedSnapshot: snapshot, ignoredSnapshot: []
+            excludedBundleIDs: [], protectedSnapshot: snapshot, ignoredSnapshot: .empty
         ))
     }
 
@@ -93,7 +127,7 @@ final class CaptureSessionPolicyTests: XCTestCase {
             XCTAssertFalse(CaptureSessionPolicy.mayIncludeApplication(
                 app, excludedBundleIDs: ["com.example.private", "gg.zbs.eye"],
                 protectedSnapshot: empty,
-                ignoredSnapshot: [.init(processIdentifier: 6, bundleIdentifier: "com.example.private")]
+                ignoredSnapshot: .init(applications: [.init(processIdentifier: 6, bundleIdentifier: "com.example.private")])
             ), "Unexpected admission: \(app)")
         }
     }

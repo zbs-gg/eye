@@ -25,7 +25,7 @@ final class CaptureStatusPresentationTests: XCTestCase {
 
     func testActualCaptureErrorsEnterRecoveryWhileSupersededWorkDoesNot() {
         XCTAssertNil(CaptureError.staleGeneration.healthFailureReason)
-        XCTAssertNil(CaptureError.privacyInventoryIncomplete.healthFailureReason)
+        XCTAssertEqual(CaptureError.privacyInventoryIncomplete.healthFailureReason, .privacyInventoryIncomplete)
         for error in [CaptureError.noDisplay, .noShareableApplications, .encodeFailed] {
             XCTAssertEqual(error.healthFailureReason, .screenRequestFailed)
         }

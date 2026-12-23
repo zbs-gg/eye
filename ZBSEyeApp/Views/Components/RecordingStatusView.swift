@@ -198,14 +198,17 @@ struct RecordingStatusView: View {
     private func screenRow(now: Date) -> some View {
         let health = env.captureHealth.legs[.screen]
         let state = health?.state ?? .paused
-        let live = health?.hasRecentVerifiedProgress(at: Int64(now.timeIntervalSince1970 * 1_000)) == true
-        let awaiting = state == .healthy && health?.reason == .awaitingVerifiedProgress
+        let nowMs = Int64(now.timeIntervalSince1970 * 1_000)
+        let live = health?.hasRecentVerifiedProgress(at: nowMs) == true
+        let awaitingUnbounded = state == .healthy && health?.reason == .awaitingVerifiedProgress
+        let awaiting = awaitingUnbounded && (health.map { nowMs - $0.stateSinceMs <= 15_000 } ?? true)
         let warning = state == .recovering || state == .repairRequired
             || state == .permissionBlocked || (state == .healthy && !live && !awaiting)
         let label = live ? String(localized: "Screen recording")
             : state == .suspended && health?.reason == .nativeScreenshot
                 ? String(localized: "Screen capture paused for screenshot")
             : awaiting ? String(localized: "Starting screen capture…")
+            : awaitingUnbounded ? String(localized: "Screen capture did not start")
             : state == .healthy ? String(localized: "Screen capture unverified")
             : captureLabel(.screen, state: state)
         return HStack(spacing: 6) {
