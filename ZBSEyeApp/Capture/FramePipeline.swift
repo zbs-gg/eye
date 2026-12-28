@@ -399,10 +399,9 @@ actor FramePipeline {
                 userIgnoredApplicationSnapshot: userIgnoredApplicationSnapshot
             )
             guard contentEpoch.contains(expectedEpoch),
-                  await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                    == protectedApplicationSnapshot,
-                  await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                    userIgnoredApplicationSnapshot
+                  await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+                    expectedProtected: protectedApplicationSnapshot,
+                    expectedIgnored: userIgnoredApplicationSnapshot
                   ) else {
                 invalidateAfterPrivacyApplicationChange()
                 _ = await stopPersistentStream(clearHashes: false)
@@ -808,11 +807,10 @@ actor FramePipeline {
               contentEpoch.contains(expectedEpoch),
               activeStream?.generation == active.generation else { return nil }
 
-        guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot,
-              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                userIgnoredApplicationSnapshot
-              ) else {
+        guard await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+            expectedProtected: protectedApplicationSnapshot,
+            expectedIgnored: userIgnoredApplicationSnapshot
+        ) else {
             _ = await invalidateContent()
             return nil
         }
@@ -832,11 +830,10 @@ actor FramePipeline {
         )
         if isDup {
             guard contentEpoch.contains(expectedEpoch) else { return nil }
-            guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                    == protectedApplicationSnapshot,
-                  await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                    userIgnoredApplicationSnapshot
-                  ) else {
+            guard await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+                expectedProtected: protectedApplicationSnapshot,
+                expectedIgnored: userIgnoredApplicationSnapshot
+            ) else {
                 _ = await invalidateContent()
                 return nil
             }
@@ -857,11 +854,10 @@ actor FramePipeline {
             return (heic, small)
         }
         guard let heic = encodedAndDownscaled.heic else { throw CaptureError.encodeFailed }
-        guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot,
-              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                userIgnoredApplicationSnapshot
-              ) else {
+        guard await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+            expectedProtected: protectedApplicationSnapshot,
+            expectedIgnored: userIgnoredApplicationSnapshot
+        ) else {
             _ = await invalidateContent()
             return nil
         }
@@ -878,11 +874,10 @@ actor FramePipeline {
         }
         try Task.checkCancellation()
         guard contentEpoch.contains(expectedEpoch) else { return nil }
-        guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot,
-              await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                userIgnoredApplicationSnapshot
-              ) else {
+        guard await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+            expectedProtected: protectedApplicationSnapshot,
+            expectedIgnored: userIgnoredApplicationSnapshot
+        ) else {
             _ = await invalidateContent()
             return nil
         }

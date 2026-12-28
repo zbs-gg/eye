@@ -316,4 +316,5 @@ struct AudioDrainAcknowledgement: Sendable, Equatable {
 enum PrivacyPauseLog {
     static func record(startMs: Int64, endMs: Int64) {}
     static func closeLast(atMs: Int64) {}
+    static func contains(_ tsMs: Int64) -> Bool { false }
 }

@@ -93,8 +93,11 @@ actor BrowserHistoryImporter {
         let cursorKey = "zbseye.browserhist.cursor:" + URL(fileURLWithPath: dbPath).standardizedFileURL.path
         let cursorStr = UserDefaults.standard.string(forKey: cursorKey) ?? "0"
 
-        let (queue, tmpDir) = try openSnapshot(dbPath)
-        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let (queue, tmpDir) = try Self.openSnapshot(dbPath)
+        defer {
+            try? queue.close()
+            try? FileManager.default.removeItem(at: tmpDir)
+        }
 
         struct Raw: Sendable { let nativeTs: Double; let tsMs: Int64; let url: String; let title: String?; let vc: Int? }
 
@@ -172,7 +175,7 @@ actor BrowserHistoryImporter {
     /// (transactionally consistent even under concurrent writes). Fallback (some browsers hold an
     /// exclusive lock that blocks the read-only open): copy the files + `PRAGMA integrity_check`, and
     /// refuse a torn copy so the cursor doesn't advance over bad data (retried next run).
-    private func openSnapshot(_ path: String) throws -> (queue: DatabaseQueue, tmpDir: URL) {
+    static func openSnapshot(_ path: String) throws -> (queue: DatabaseQueue, tmpDir: URL) {
         let fm = FileManager.default
         let tmpDir = fm.temporaryDirectory.appendingPathComponent("zbseye-bh-" + UUID().uuidString)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -180,19 +183,38 @@ actor BrowserHistoryImporter {
         do {
             var cfg = Configuration(); cfg.readonly = true
             let src = try DatabaseQueue(path: path, configuration: cfg)
+            defer { try? src.close() }
             let dst = try DatabaseQueue(path: dest.path)
-            try src.backup(to: dst)
-            return (dst, tmpDir)
+            do {
+                try src.backup(to: dst)
+                return (dst, tmpDir)
+            } catch {
+                try? dst.close()
+                throw error
+            }
         } catch {
             try? fm.removeItem(at: dest)
-            try fm.copyItem(atPath: path, toPath: dest.path)
-            for ext in ["-wal", "-shm"] where fm.fileExists(atPath: path + ext) {
-                try? fm.copyItem(atPath: path + ext, toPath: dest.path + ext)
+            for ext in ["-wal", "-shm"] {
+                try? fm.removeItem(atPath: dest.path + ext)
             }
-            let q = try DatabaseQueue(path: dest.path)
-            let ok = try q.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") }
-            guard ok == "ok" else { throw ImportError.tornSnapshot }
-            return (q, tmpDir)
+            do {
+                try fm.copyItem(atPath: path, toPath: dest.path)
+                for ext in ["-wal", "-shm"] where fm.fileExists(atPath: path + ext) {
+                    try? fm.copyItem(atPath: path + ext, toPath: dest.path + ext)
+                }
+                let q = try DatabaseQueue(path: dest.path)
+                do {
+                    let ok = try q.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") }
+                    guard ok == "ok" else { throw ImportError.tornSnapshot }
+                    return (q, tmpDir)
+                } catch {
+                    try? q.close()
+                    throw error
+                }
+            } catch {
+                try? fm.removeItem(at: tmpDir)
+                throw error
+            }
         }
     }
 }

@@ -99,7 +99,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         let frameReady = try XCTUnwrap(source.range(of: "guard let frame else { return }"))
         let finalGate = try XCTUnwrap(
             source.range(
-                of: "guard currentSessionStillAllowsCapture(),",
+                of: "guard await currentSessionStillAllowsCapture(),",
                 range: frameReady.upperBound..<source.endIndex
             )
         )
@@ -109,7 +109,8 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
 
         XCTAssertLessThan(frameReady.lowerBound, finalGate.lowerBound)
         XCTAssertLessThan(finalGate.lowerBound, firstWrite.lowerBound)
-        XCTAssertTrue(source.contains("sessionLockedNow: Self.currentSessionLocked()"))
+        XCTAssertTrue(source.contains("let sessionLockedNow = await Self.currentSessionLockedAsync()"))
+        XCTAssertTrue(source.contains("sessionLockedNow: sessionLockedNow"))
     }
 
     func testCaptureCycleReattestsTheExactFrontmostSourceBeforeEitherWrite() throws {
@@ -117,7 +118,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         let frameReady = try XCTUnwrap(source.range(of: "guard let frame else { return }"))
         let finalSourceGate = try XCTUnwrap(
             source.range(
-                of: "guard reattestCaptureSourceOrQueueLatest(",
+                of: "guard await reattestCaptureSourceOrQueueLatest(",
                 range: frameReady.upperBound..<source.endIndex
             )
         )
@@ -176,7 +177,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         let cycle = try XCTUnwrap(source.range(of: "private func runCycle()"))
         let firstLiveGate = try XCTUnwrap(
             source.range(
-                of: "guard currentSessionStillAllowsCapture() else { return }",
+                of: "guard await currentSessionStillAllowsCapture() else { return }",
                 range: cycle.upperBound..<source.endIndex
             )
         )
@@ -185,7 +186,7 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         )
         let secondLiveGate = try XCTUnwrap(
             source.range(
-                of: "guard currentSessionStillAllowsCapture(),",
+                of: "guard await currentSessionStillAllowsCapture(),",
                 range: axRead.upperBound..<source.endIndex
             )
         )
@@ -210,9 +211,9 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
         let axRead = try XCTUnwrap(
             source.range(of: "ax = await axReader.extract(pid: pid)", range: earlyNameGate.upperBound..<source.endIndex)
         )
-        let finalGate = try XCTUnwrap(source.range(of: "private func currentSessionStillAllowsCapture()"))
+        let finalGate = try XCTUnwrap(source.range(of: "private func currentSessionStillAllowsCapture() async -> Bool"))
         let finalNameGate = try XCTUnwrap(
-            source.range(of: "appName: app.localizedName ?? bundleId", range: finalGate.upperBound..<source.endIndex)
+            source.range(of: "appName: currentApp.localizedName ?? currentBundleId", range: finalGate.upperBound..<source.endIndex)
         )
 
         XCTAssertLessThan(appName.lowerBound, earlyNameGate.lowerBound)
@@ -239,14 +240,16 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
             contentsOf: projectRoot.appendingPathComponent("ZBSEyeApp/Capture/FramePipeline.swift"),
             encoding: .utf8
         )
-        XCTAssertTrue(source.contains("let protectedApplicationSnapshot = CaptureSessionPolicy.protectedRunningApplicationSnapshot()"))
+        XCTAssertTrue(source.contains("await CaptureSessionPolicy.capturePrivacySnapshotsAsync("))
+        XCTAssertTrue(source.contains("let protectedApplicationSnapshot = privacySnapshots.protected"))
         XCTAssertTrue(source.contains("protectedApplicationSnapshot: protectedApplicationSnapshot"))
-        XCTAssertTrue(source.contains("CaptureSessionPolicy.protectedRunningApplicationSnapshot()"))
+        XCTAssertTrue(source.contains("await CaptureSessionPolicy.privacySnapshotsStillMatchAsync("))
         XCTAssertTrue(source.contains("NSWorkspace.didLaunchApplicationNotification"))
         XCTAssertTrue(source.contains("\\.runningApplications"))
         XCTAssertTrue(source.contains("CaptureSessionPolicy.recordProtectedApplicationInventoryChange"))
         XCTAssertTrue(pipeline.contains("onScreenWindowsOnly: false"))
         XCTAssertTrue(pipeline.contains("CaptureSessionPolicy.mayIncludeApplication"))
+        XCTAssertTrue(pipeline.contains("await CaptureSessionPolicy.privacySnapshotsStillMatchAsync("))
     }
 
     func testDisplayFilterRequiresIndependentPrivacyAttestation() throws {
@@ -260,7 +263,8 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
             encoding: .utf8
         )
 
-        XCTAssertTrue(source.contains("let userIgnoredApplicationSnapshot = Self.userIgnoredApplicationSnapshot("))
+        XCTAssertTrue(source.contains("let ignoredApplications = Self.userIgnoredApplications("))
+        XCTAssertTrue(source.contains("let userIgnoredApplicationSnapshot = privacySnapshots.ignored"))
         XCTAssertGreaterThanOrEqual(
             source.components(separatedBy: "userIgnoredApplicationSnapshot: userIgnoredApplicationSnapshot").count - 1,
             3
@@ -408,15 +412,19 @@ final class CaptureCoordinatorSessionStateTests: XCTestCase {
 
     func testFinalSessionCheckRequiresEverySuspensionReasonToBeClear() throws {
         let source = try coordinatorSource
-        let method = try XCTUnwrap(source.range(of: "private func currentSessionStillAllowsCapture()"))
+        let method = try XCTUnwrap(source.range(of: "private func currentSessionStillAllowsCapture() async -> Bool"))
         let gate = try XCTUnwrap(
             source.range(of: "guard sessionGate.isOpen else { return false }", range: method.upperBound..<source.endIndex)
         )
         let sessionQuery = try XCTUnwrap(
-            source.range(of: "sessionLockedNow: Self.currentSessionLocked()", range: gate.upperBound..<source.endIndex)
+            source.range(of: "let sessionLockedNow = await Self.currentSessionLockedAsync()", range: gate.upperBound..<source.endIndex)
+        )
+        let postAwaitGate = try XCTUnwrap(
+            source.range(of: "guard sessionGate.isOpen else { return false }", range: sessionQuery.upperBound..<source.endIndex)
         )
 
         XCTAssertLessThan(gate.lowerBound, sessionQuery.lowerBound)
+        XCTAssertLessThan(sessionQuery.lowerBound, postAwaitGate.lowerBound)
     }
 
     func testDefaultNotificationObserversAreRemovedFromTheirOwningCenter() throws {

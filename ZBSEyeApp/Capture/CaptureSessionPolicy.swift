@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import os
 
 struct ProtectedCaptureApplicationIdentity: Hashable, Sendable {
     let bundleIdentifier: String?
@@ -94,11 +95,29 @@ struct CaptureSessionGateState: Sendable, Equatable {
 /// Transition notifications can arrive late or out of order around display sleep, so the
 /// capture operation also rejects macOS lock-screen shells directly.
 enum CaptureSessionPolicy {
-    @MainActor private static var protectedApplicationEpoch = CaptureContentEpoch()
+    private static let protectedApplicationEpoch = OSAllocatedUnfairLock(
+        initialState: CaptureContentEpoch()
+    )
+    private static let windowServerProbeQueue = DispatchQueue(
+        label: "gg.zbs.eye.capture.windowserver-probe",
+        qos: .userInitiated
+    )
 
     static let macOSLockKey = "CGSSessionScreenIsLocked"
     static let macOSOnConsoleKey = "kCGSSessionOnConsoleKey"
     static let macOSLoginDoneKey = "kCGSessionLoginDoneKey"
+
+    /// Runs blocking WindowServer / CGSession queries on a dedicated serial queue so
+    /// neither `@MainActor` nor Swift's cooperative pool stalls when WindowServer hangs.
+    static func runWindowServerProbe<T: Sendable>(
+        _ operation: @Sendable @escaping () -> T
+    ) async -> T {
+        await withCheckedContinuation { continuation in
+            windowServerProbeQueue.async {
+                continuation.resume(returning: operation())
+            }
+        }
+    }
 
     /// `CGSessionCopyCurrentDictionary` omits the lock key for a normal unlocked
     /// session. A missing dictionary is a failed query and must stay fail-closed;
@@ -117,6 +136,12 @@ enum CaptureSessionPolicy {
     static func currentSessionLocked() -> Bool? {
         let sessionInfo = CGSessionCopyCurrentDictionary() as? [String: Any]
         return sessionLockState(from: sessionInfo)
+    }
+
+    static func currentSessionLockedAsync() async -> Bool? {
+        await runWindowServerProbe {
+            currentSessionLocked()
+        }
     }
 
     /// Start fail-closed: a failed initial query must not probe ScreenCaptureKit
@@ -174,6 +199,35 @@ enum CaptureSessionPolicy {
         return CaptureSessionGateState(reasons: reasons)
     }
 
+    /// Reconciles a session gate after an asynchronous `CGSession` probe. Every
+    /// closing boundary (`lock`, `sleep`, `displaySleep`, `screenSaver`) must bump
+    /// `currentRevision` unconditionally, even when the `OptionSet` value is equal,
+    /// so an ABA transition (`locked -> unlock probe -> re-locked`) fails closed
+    /// (`nil`) instead of clearing the fresh lock.
+    static func reconcileSessionGateAfterProbe(
+        current: CaptureSessionGateState,
+        expectedRevision: UInt64,
+        currentRevision: UInt64,
+        clearing reason: CaptureSuspensionReasons?,
+        sessionLockedNow: Bool?
+    ) -> CaptureSessionGateState? {
+        guard currentRevision == expectedRevision else { return nil }
+        if let reason {
+            return resumeSignalGate(
+                previous: current,
+                clearing: reason,
+                sessionLockedNow: sessionLockedNow
+            )
+        }
+        if let periodic = periodicGate(
+            previous: current,
+            sessionLockedNow: sessionLockedNow
+        ) {
+            return periodic
+        }
+        return suspendedGate(previous: current, adding: .session)
+    }
+
     static func mayCapture(
         screenLocked: Bool,
         sessionLockedNow: Bool? = false,
@@ -191,7 +245,6 @@ enum CaptureSessionPolicy {
     /// NSWorkspace lifecycle notifications are monotonic evidence. Including
     /// their generation closes the launch→capture→exit ABA hole that two equal
     /// running-application Sets cannot detect.
-    @MainActor
     @discardableResult
     static func recordProtectedApplicationLifecycle(
         bundleId: String?,
@@ -204,40 +257,57 @@ enum CaptureSessionPolicy {
 
     /// KVO of NSWorkspace.runningApplications covers background/LSUIElement
     /// processes that do not emit didLaunch/didTerminate notifications.
-    @MainActor
     static func recordProtectedApplicationInventoryChange() {
-        protectedApplicationEpoch.invalidate()
+        protectedApplicationEpoch.withLock { $0.invalidate() }
+    }
+
+    static func currentProtectedApplicationRevision() -> UInt64 {
+        protectedApplicationEpoch.withLock { $0.value }
+    }
+
+    static func currentProtectedRunningApplications() -> Set<ProtectedCaptureApplicationIdentity> {
+        Set(
+            NSWorkspace.shared.runningApplications.compactMap { application -> ProtectedCaptureApplicationIdentity? in
+                let bundleIdentifier = application.bundleIdentifier
+                let applicationName = application.localizedName
+                guard isProtectedCaptureSurface(
+                    bundleId: bundleIdentifier,
+                    appName: applicationName
+                ) else { return nil }
+                return ProtectedCaptureApplicationIdentity(
+                    bundleIdentifier: bundleIdentifier,
+                    applicationName: applicationName,
+                    processIdentifier: Int32(application.processIdentifier)
+                )
+            }
+        )
     }
 
     /// A process identity, rather than only a bundle id, makes a cached
     /// `SCShareableContent` snapshot invalid as soon as an authentication helper
     /// launches or exits. No process name, window title, or other private text
     /// crosses this boundary.
-    @MainActor
-    static func protectedRunningApplicationSnapshot() -> ProtectedCaptureApplicationSnapshot {
-        let applications: Set<ProtectedCaptureApplicationIdentity> = Set(
-            NSWorkspace.shared.runningApplications.compactMap { application -> ProtectedCaptureApplicationIdentity? in
-            let bundleIdentifier = application.bundleIdentifier
-            let applicationName = application.localizedName
-            guard isProtectedCaptureSurface(
-                bundleId: bundleIdentifier,
-                appName: applicationName
-            ) else { return nil }
-            return ProtectedCaptureApplicationIdentity(
-                bundleIdentifier: bundleIdentifier,
-                applicationName: applicationName,
-                processIdentifier: Int32(application.processIdentifier)
-            )
-            }
-        )
+    static func protectedRunningApplicationSnapshot(
+        windowRowsProvider: () -> [[String: Any]]? = {
+            CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        }
+    ) -> ProtectedCaptureApplicationSnapshot {
+        let revision = currentProtectedApplicationRevision()
+        let applications = currentProtectedRunningApplications()
         let protectedPIDs = Set(applications.map(\.processIdentifier))
-        let windowRows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        let windowRows = windowRowsProvider()
         let windows = protectedWindowInventory(rows: windowRows, protectedPIDs: protectedPIDs)
         return ProtectedCaptureApplicationSnapshot(
-            revision: protectedApplicationEpoch.value,
+            revision: revision,
             applications: applications,
             windows: windows
         )
+    }
+
+    static func protectedRunningApplicationSnapshotAsync() async -> ProtectedCaptureApplicationSnapshot {
+        await runWindowServerProbe {
+            protectedRunningApplicationSnapshot()
+        }
     }
 
     /// Enumerate offscreen windows too. A dormant helper is exempt only when a
@@ -263,13 +333,15 @@ enum CaptureSessionPolicy {
     /// Snapshot running user-ignored apps together with an independent all-window
     /// WindowServer inventory so dormant windowless helpers do not deadlock
     /// ScreenCaptureKit attestation.
-    @MainActor
     static func userIgnoredApplicationSnapshot(
-        applications: Set<UserIgnoredCaptureApplicationIdentity>
+        applications: Set<UserIgnoredCaptureApplicationIdentity>,
+        windowRowsProvider: () -> [[String: Any]]? = {
+            CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        }
     ) -> UserIgnoredCaptureApplicationSnapshot {
         guard !applications.isEmpty else { return .empty }
         let ignoredPIDs = Set(applications.map(\.processIdentifier))
-        let windowRows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        let windowRows = windowRowsProvider()
         let windows = protectedWindowInventory(rows: windowRows, protectedPIDs: ignoredPIDs)
         return UserIgnoredCaptureApplicationSnapshot(
             applications: applications,
@@ -277,15 +349,131 @@ enum CaptureSessionPolicy {
         )
     }
 
-    @MainActor
     static func userIgnoredWindowInventoryMatches(
-        _ expected: UserIgnoredCaptureApplicationSnapshot
+        _ expected: UserIgnoredCaptureApplicationSnapshot,
+        windowRowsProvider: () -> [[String: Any]]? = {
+            CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        }
     ) -> Bool {
         guard !expected.applications.isEmpty else { return true }
         let ignoredPIDs = Set(expected.applications.map(\.processIdentifier))
-        let windowRows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        let windowRows = windowRowsProvider()
         let currentWindows = protectedWindowInventory(rows: windowRows, protectedPIDs: ignoredPIDs)
         return currentWindows == expected.windows
+    }
+
+    /// Coalesces initial protected + user-ignored window snapshots into a single
+    /// off-MainActor `CGWindowListCopyWindowInfo` query per cycle. Brackets the
+    /// WindowServer RPC with a double-sided epoch check so a protected helper
+    /// launching mid-query fails closed (`windows = nil`, disallowing windowless
+    /// exemption) instead of pairing an old revision with a newer window list.
+    static func capturePrivacySnapshots(
+        ignoredApplications: Set<UserIgnoredCaptureApplicationIdentity>,
+        preRevisionProvider: () -> UInt64 = currentProtectedApplicationRevision,
+        preProtectedAppsProvider: () -> Set<ProtectedCaptureApplicationIdentity> = currentProtectedRunningApplications,
+        windowRowsProvider: () -> [[String: Any]]? = {
+            CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        },
+        postRevisionProvider: () -> UInt64 = currentProtectedApplicationRevision,
+        postProtectedAppsProvider: () -> Set<ProtectedCaptureApplicationIdentity> = currentProtectedRunningApplications
+    ) -> (
+        protected: ProtectedCaptureApplicationSnapshot,
+        ignored: UserIgnoredCaptureApplicationSnapshot
+    ) {
+        let preRevision = preRevisionProvider()
+        let preProtectedApps = preProtectedAppsProvider()
+        let windowRows = windowRowsProvider()
+        let postRevision = postRevisionProvider()
+        let postProtectedApps = postProtectedAppsProvider()
+        let stableAcrossQuery = (preRevision == postRevision) && (preProtectedApps == postProtectedApps)
+
+        let protectedPIDs = Set(postProtectedApps.map(\.processIdentifier))
+        let protectedWindows = stableAcrossQuery
+            ? protectedWindowInventory(rows: windowRows, protectedPIDs: protectedPIDs)
+            : nil
+        let protectedSnapshot = ProtectedCaptureApplicationSnapshot(
+            revision: postRevision,
+            applications: postProtectedApps,
+            windows: protectedWindows
+        )
+        let ignoredSnapshot: UserIgnoredCaptureApplicationSnapshot
+        if ignoredApplications.isEmpty {
+            ignoredSnapshot = .empty
+        } else {
+            let ignoredPIDs = Set(ignoredApplications.map(\.processIdentifier))
+            let ignoredWindows = stableAcrossQuery
+                ? protectedWindowInventory(rows: windowRows, protectedPIDs: ignoredPIDs)
+                : nil
+            ignoredSnapshot = UserIgnoredCaptureApplicationSnapshot(
+                applications: ignoredApplications,
+                windows: ignoredWindows
+            )
+        }
+        return (protectedSnapshot, ignoredSnapshot)
+    }
+
+    static func capturePrivacySnapshotsAsync(
+        ignoredApplications: Set<UserIgnoredCaptureApplicationIdentity>
+    ) async -> (
+        protected: ProtectedCaptureApplicationSnapshot,
+        ignored: UserIgnoredCaptureApplicationSnapshot
+    ) {
+        await runWindowServerProbe {
+            capturePrivacySnapshots(ignoredApplications: ignoredApplications)
+        }
+    }
+
+    /// Reattests both protected and user-ignored window inventories using at most
+    /// one `CGWindowListCopyWindowInfo` RPC, bracketing the RPC with pre- and
+    /// post-query revision/process checks so a protected surface launching during
+    /// a slow WindowServer response fails closed.
+    static func privacySnapshotsStillMatch(
+        expectedProtected: ProtectedCaptureApplicationSnapshot,
+        expectedIgnored: UserIgnoredCaptureApplicationSnapshot,
+        currentRevision: UInt64 = currentProtectedApplicationRevision(),
+        currentProtectedApps: Set<ProtectedCaptureApplicationIdentity> = currentProtectedRunningApplications(),
+        windowRowsProvider: () -> [[String: Any]]? = {
+            CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+        },
+        postRevisionProvider: () -> UInt64 = currentProtectedApplicationRevision,
+        postProtectedAppsProvider: () -> Set<ProtectedCaptureApplicationIdentity> = currentProtectedRunningApplications
+    ) -> Bool {
+        guard currentRevision == expectedProtected.revision,
+              currentProtectedApps == expectedProtected.applications else {
+            return false
+        }
+        let windowRows = windowRowsProvider()
+        guard postRevisionProvider() == expectedProtected.revision,
+              postProtectedAppsProvider() == expectedProtected.applications else {
+            return false
+        }
+        let protectedPIDs = Set(currentProtectedApps.map(\.processIdentifier))
+        let currentProtectedWindows = protectedWindowInventory(
+            rows: windowRows,
+            protectedPIDs: protectedPIDs
+        )
+        guard currentProtectedWindows == expectedProtected.windows else {
+            return false
+        }
+        guard !expectedIgnored.applications.isEmpty else { return true }
+        let ignoredPIDs = Set(expectedIgnored.applications.map(\.processIdentifier))
+        let currentIgnoredWindows = protectedWindowInventory(
+            rows: windowRows,
+            protectedPIDs: ignoredPIDs
+        )
+        return currentIgnoredWindows == expectedIgnored.windows
+    }
+
+    static func privacySnapshotsStillMatchAsync(
+        expectedProtected: ProtectedCaptureApplicationSnapshot,
+        expectedIgnored: UserIgnoredCaptureApplicationSnapshot
+    ) async -> Bool {
+        await runWindowServerProbe {
+            privacySnapshotsStillMatch(
+                expectedProtected: expectedProtected,
+                expectedIgnored: expectedIgnored
+            )
+        }
     }
 
     /// Unknown/omitted processes never enter the inclusion list. Check both

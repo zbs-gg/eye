@@ -359,6 +359,7 @@ final class AppEnvironment {
         AutomaticCallAdmissionBarrier()
     @ObservationIgnored private var automaticCallSessionGate =
         CaptureSessionGateState(reasons: .session)
+    @ObservationIgnored private var automaticCallSessionGateRevision: UInt64 = 0
     @ObservationIgnored private var automaticCallFingerprint: String?
     @ObservationIgnored private var automaticCallContextEvidence:
         AutomaticCallContextEvidence?
@@ -1038,12 +1039,21 @@ final class AppEnvironment {
                 if let owner = self.processProviderRuntimeOwner {
                     _ = await owner.shutdown(timeout: .seconds(5))
                 }
-                if self.storageResilience.isOnline,
-                   self.backupSettings.enabled,
-                   BackupManager.iCloudAvailable() {
+                if ExitBackupAdmissionPolicy.shouldRunExitBackup(
+                    enabled: self.backupSettings.enabled,
+                    storageOnline: self.storageResilience.isOnline,
+                    iCloudAvailable: BackupManager.iCloudAvailable(),
+                    lastBackupAt: self.backupSettings.lastBackupAt,
+                    latestSnapshotModifiedAt: BackupManager.latestBackupModifiedAt()
+                ) {
                     let keep = self.backupSettings.keepN
                     await Self.withTimeout(seconds: 30) {
-                        _ = try? await backupManager.makeBackup(keepN: keep)
+                        if let r = try? await backupManager.makeBackup(
+                            keepN: keep,
+                            verificationMode: .fastExit
+                        ) {
+                            await MainActor.run { self.backupSettings.noteScheduledBackup(r) }
+                        }
                     }
                 }
                 keepTerminationLeaseUntilProcessExit = true
@@ -1379,9 +1389,9 @@ final class AppEnvironment {
                         await spool.closeAdmission()
                         return nil
                     }
+                    let sessionLockState = await CaptureSessionPolicy.currentSessionLockedAsync()
                     let permitted = await MainActor.run { [weak self] in
                         guard let self else { return CallSourceSelection.none }
-                        let sessionLockState = CaptureSessionPolicy.currentSessionLocked()
                         if sessionLockState != false {
                             self.latchAutomaticCallSessionBoundary(reason: .session)
                         }
@@ -1492,8 +1502,8 @@ final class AppEnvironment {
                     startSession: { [weak self, weak audioCoordinator, weak coordinator]
                         request in
                         guard let self, let audioCoordinator else { return nil }
+                        let sessionLockState = await CaptureSessionPolicy.currentSessionLockedAsync()
                         let permitted = await MainActor.run {
-                            let sessionLockState = CaptureSessionPolicy.currentSessionLocked()
                             if sessionLockState != false {
                                 self.latchAutomaticCallSessionBoundary(reason: .session)
                             }
@@ -2548,6 +2558,9 @@ final class AppEnvironment {
     /// actor-isolated. They call this through `MainActor.assumeIsolated` before returning so no
     /// queued microphone edge can cross a lock/sleep boundary.
     private func latchAutomaticCallSessionBoundary(reason: CaptureSuspensionReasons) {
+        // Unconditional monotonic bump prevents ABA wake->relock transitions from
+        // clearing a newly latched closing edge across `currentSessionLockedAsync()`.
+        automaticCallSessionGateRevision &+= 1
         // Close the active spool in this exact MainActor turn. The end path deliberately performs
         // detector/persistence work before detaching its sink, so start admission alone is not a
         // sufficient privacy boundary for already queued audio frames.
@@ -2577,24 +2590,16 @@ final class AppEnvironment {
         clearing reason: CaptureSuspensionReasons? = nil
     ) async -> Bool {
         let previous = automaticCallSessionGate
-        let sessionLockedNow = CaptureSessionPolicy.currentSessionLocked()
-        let next: CaptureSessionGateState
-        if let reason {
-            next = CaptureSessionPolicy.resumeSignalGate(
-                previous: previous,
-                clearing: reason,
-                sessionLockedNow: sessionLockedNow
-            )
-        } else if let periodic = CaptureSessionPolicy.periodicGate(
-            previous: previous,
+        let expectedRevision = automaticCallSessionGateRevision
+        let sessionLockedNow = await CaptureSessionPolicy.currentSessionLockedAsync()
+        guard let next = CaptureSessionPolicy.reconcileSessionGateAfterProbe(
+            current: automaticCallSessionGate,
+            expectedRevision: expectedRevision,
+            currentRevision: automaticCallSessionGateRevision,
+            clearing: reason,
             sessionLockedNow: sessionLockedNow
-        ) {
-            next = periodic
-        } else {
-            next = CaptureSessionPolicy.suspendedGate(
-                previous: previous,
-                adding: .session
-            )
+        ) else {
+            return false
         }
         automaticCallSessionGate = next
 

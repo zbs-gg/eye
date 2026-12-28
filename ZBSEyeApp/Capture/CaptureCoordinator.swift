@@ -463,9 +463,12 @@ final class CaptureCoordinator {
             screenshotPriorityGate.isSuppressed(), nowMs: Self.epochMs()
         )
         guard isRunning else { return }
+        let expectedGateRevision = gateRevision
+        let sessionLockedNow = await Self.currentSessionLockedAsync()
+        guard isRunning, gateRevision == expectedGateRevision else { return }
         guard let gate = CaptureSessionPolicy.periodicGate(
             previous: sessionGate,
-            sessionLockedNow: Self.currentSessionLocked()
+            sessionLockedNow: sessionLockedNow
         ) else { return }
         if !sessionGate.isOpen, gate.isOpen {
             // A valid current unlock is authoritative even when the distributed
@@ -727,10 +730,10 @@ final class CaptureCoordinator {
         return true
     }
 
-    private static func userIgnoredApplicationSnapshot(
+    private static func userIgnoredApplications(
         from inventory: Set<CapturePrivacyApplicationIdentity>
-    ) -> UserIgnoredCaptureApplicationSnapshot {
-        let applications = Set(inventory.compactMap { identity in
+    ) -> Set<UserIgnoredCaptureApplicationIdentity> {
+        Set(inventory.compactMap { identity in
             guard case let .ignored(processIdentifier, bundleIdentifier) = identity else {
                 return nil as UserIgnoredCaptureApplicationIdentity?
             }
@@ -739,27 +742,24 @@ final class CaptureCoordinator {
                 bundleIdentifier: bundleIdentifier
             )
         })
-        return CaptureSessionPolicy.userIgnoredApplicationSnapshot(applications: applications)
     }
 
     // MARK: cycle
 
     private func runCycle() async {
         guard healthController.permitsScreenCycle() else { return }
+        let expectedGateRevision = gateRevision
         let expectedFrontmostApplicationRevision = frontmostApplicationRevision
         if reconcileRunningPrivacyApplications() { return }
         let expectedPrivacyApplicationInventory = privacyApplicationInventory
             ?? currentPrivacyApplicationInventory()
-        let userIgnoredApplicationSnapshot = Self.userIgnoredApplicationSnapshot(
-            from: expectedPrivacyApplicationInventory
-        )
         let screenshotPriorityRevision = screenshotPriorityGate.revision
         let expectedContentTopologyRevision = contentTopologyRevision
         guard !screenshotPriorityGate.isSuppressed() else { return }
         // Notifications are advisory: query the current login session before
         // doing any AX or ScreenCaptureKit work so a missed lock event cannot
         // admit captured pixels even temporarily.
-        guard currentSessionStillAllowsCapture() else { return }
+        guard await currentSessionStillAllowsCapture() else { return }
         guard diskOK() else { return }   // disk almost full — we don't write (AppEnvironment raises the status)
         guard let app = NSWorkspace.shared.frontmostApplication,
               let bundleId = app.bundleIdentifier else { return }
@@ -788,7 +788,7 @@ final class CaptureCoordinator {
         }
         lastProtectedSystemShell = nil
         let pid = app.processIdentifier
-        let windowInfo = Self.frontmostWindowInfo(pid: pid)
+        let windowInfo = await Self.frontmostWindowInfoAsync(pid: pid)
         let expectedCaptureSource = CaptureSourceIdentity(
             processIdentifier: pid,
             bundleIdentifier: bundleId,
@@ -797,7 +797,23 @@ final class CaptureCoordinator {
         )
         var excludes = ignoredBundleIds()
         if let own = Bundle.main.bundleIdentifier { excludes.insert(own) }
-        let protectedApplicationSnapshot = CaptureSessionPolicy.protectedRunningApplicationSnapshot()
+        let ignoredApplications = Self.userIgnoredApplications(
+            from: expectedPrivacyApplicationInventory
+        )
+        let privacySnapshots = await CaptureSessionPolicy.capturePrivacySnapshotsAsync(
+            ignoredApplications: ignoredApplications
+        )
+        let protectedApplicationSnapshot = privacySnapshots.protected
+        let userIgnoredApplicationSnapshot = privacySnapshots.ignored
+        guard sessionGate.isOpen,
+              gateRevision == expectedGateRevision,
+              healthController.permitsScreenCycle(),
+              contentTopologyRevision == expectedContentTopologyRevision,
+              privacyApplicationInventoryStillMatches(
+                expectedPrivacyApplicationInventory
+              ),
+              screenshotPriorityGate.revision == screenshotPriorityRevision,
+              !screenshotPriorityGate.isSuppressed() else { return }
 
         // privacy exclusion: a deliberate skip = cycle health (heartbeat), not a failure
         if isIgnoredApp(bundleId) {
@@ -895,7 +911,7 @@ final class CaptureCoordinator {
         MainActor.preconditionIsolated()
         // AX extraction suspends. Re-attest before asking ScreenCaptureKit for
         // pixels in case the session locked while AXReader was running.
-        guard currentSessionStillAllowsCapture(),
+        guard await currentSessionStillAllowsCapture(),
               healthController.permitsScreenCycle(),
               contentTopologyRevision == expectedContentTopologyRevision,
               privacyApplicationInventoryStillMatches(
@@ -903,10 +919,19 @@ final class CaptureCoordinator {
               ),
               screenshotPriorityGate.revision == screenshotPriorityRevision,
               !screenshotPriorityGate.isSuppressed() else { return }
-        guard reattestCaptureSourceOrQueueLatest(
+        guard await reattestCaptureSourceOrQueueLatest(
             expectedCaptureSource,
             expectedFrontmostApplicationRevision: expectedFrontmostApplicationRevision
-        ) else { return }
+        ),
+              sessionGate.isOpen,
+              gateRevision == expectedGateRevision,
+              healthController.permitsScreenCycle(),
+              contentTopologyRevision == expectedContentTopologyRevision,
+              privacyApplicationInventoryStillMatches(
+                expectedPrivacyApplicationInventory
+              ),
+              screenshotPriorityGate.revision == screenshotPriorityRevision,
+              !screenshotPriorityGate.isSuppressed() else { return }
 
         // The display of the FRONTMOST window by GEOMETRY. NSScreen.main won't do here: it's the screen of OUR
         // app's key window — when ZBS Eye is in the background (always while recording), it would give the primary
@@ -940,11 +965,10 @@ final class CaptureCoordinator {
             return
         }
         guard let frame else { return }
-        guard CaptureSessionPolicy.protectedRunningApplicationSnapshot()
-                == protectedApplicationSnapshot,
-              CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
-                userIgnoredApplicationSnapshot
-              ) else {
+        guard await CaptureSessionPolicy.privacySnapshotsStillMatchAsync(
+            expectedProtected: protectedApplicationSnapshot,
+            expectedIgnored: userIgnoredApplicationSnapshot
+        ) else {
             revokeCaptureForStreamTopologyChange(.contentTopologyChanged)
             let drained = await pipeline.invalidateContent()
             if !drained {
@@ -954,7 +978,7 @@ final class CaptureCoordinator {
         }
         // Lock/display notifications can arrive while AX/SCK work is suspended at an await.
         // Re-read both tracked state and the current shell before committing any captured bytes.
-        guard currentSessionStillAllowsCapture(),
+        guard await currentSessionStillAllowsCapture(),
               healthController.permitsScreenCycle(),
               contentTopologyRevision == expectedContentTopologyRevision,
               privacyApplicationInventoryStillMatches(
@@ -962,10 +986,19 @@ final class CaptureCoordinator {
               ),
               screenshotPriorityGate.revision == screenshotPriorityRevision,
               !screenshotPriorityGate.isSuppressed() else { return }
-        guard reattestCaptureSourceOrQueueLatest(
+        guard await reattestCaptureSourceOrQueueLatest(
             expectedCaptureSource,
             expectedFrontmostApplicationRevision: expectedFrontmostApplicationRevision
-        ) else { return }
+        ),
+              sessionGate.isOpen,
+              gateRevision == expectedGateRevision,
+              healthController.permitsScreenCycle(),
+              contentTopologyRevision == expectedContentTopologyRevision,
+              privacyApplicationInventoryStillMatches(
+                expectedPrivacyApplicationInventory
+              ),
+              screenshotPriorityGate.revision == screenshotPriorityRevision,
+              !screenshotPriorityGate.isSuppressed() else { return }
 
         if frame.isDuplicate {
             // Same pixels may still carry a new SPA/iframe document.
@@ -1033,11 +1066,14 @@ final class CaptureCoordinator {
     }
 
     private func resumeIfSessionUnlocked(clearing reason: CaptureSuspensionReasons) async {
+        let expectedRevision = gateRevision
+        let sessionLockedNow = await Self.currentSessionLockedAsync()
+        guard gateRevision == expectedRevision else { return }
         let previousGate = sessionGate
         let gate = CaptureSessionPolicy.resumeSignalGate(
             previous: previousGate,
             clearing: reason,
-            sessionLockedNow: Self.currentSessionLocked()
+            sessionLockedNow: sessionLockedNow
         )
         if !isRunning {
             applySessionGate(gate)
@@ -1065,7 +1101,9 @@ final class CaptureCoordinator {
             return
         }
         guard isRunning, gateRevision == expectedRevision else { return }
-        guard Self.currentSessionLocked() == false else {
+        let sessionLockedNow = await Self.currentSessionLockedAsync()
+        guard isRunning, gateRevision == expectedRevision else { return }
+        guard sessionLockedNow == false else {
             suspend(for: .session)
             return
         }
@@ -1075,6 +1113,10 @@ final class CaptureCoordinator {
     }
 
     private func suspend(for reason: CaptureSuspensionReasons) {
+        // Bump unconditionally on every closing edge (even when `gate == sessionGate`)
+        // so an in-flight async wake/unlock probe suffers an immediate ABA revision
+        // mismatch and cannot clear a fresh sleep/lock signal.
+        gateRevision &+= 1
         let wasOpen = sessionGate.isOpen
         let gate = CaptureSessionPolicy.suspendedGate(previous: sessionGate, adding: reason)
         applySessionGate(gate)
@@ -1125,15 +1167,24 @@ final class CaptureCoordinator {
         )
     }
 
-    private func currentSessionStillAllowsCapture() -> Bool {
+    private func currentSessionStillAllowsCapture() async -> Bool {
         guard sessionGate.isOpen else { return false }
         guard let app = NSWorkspace.shared.frontmostApplication,
               let bundleId = app.bundleIdentifier else { return false }
+        let appName = app.localizedName ?? bundleId
+        guard !CaptureSessionPolicy.isProtectedCaptureSurface(
+            bundleId: bundleId,
+            appName: appName
+        ) else { return false }
+        let sessionLockedNow = await Self.currentSessionLockedAsync()
+        guard sessionGate.isOpen else { return false }
+        guard let currentApp = NSWorkspace.shared.frontmostApplication,
+              let currentBundleId = currentApp.bundleIdentifier else { return false }
         return CaptureSessionPolicy.mayCapture(
             screenLocked: screenLocked,
-            sessionLockedNow: Self.currentSessionLocked(),
-            bundleId: bundleId,
-            appName: app.localizedName ?? bundleId
+            sessionLockedNow: sessionLockedNow,
+            bundleId: currentBundleId,
+            appName: currentApp.localizedName ?? currentBundleId
         )
     }
 
@@ -1142,8 +1193,8 @@ final class CaptureCoordinator {
     private func reattestCaptureSourceOrQueueLatest(
         _ expected: CaptureSourceIdentity,
         expectedFrontmostApplicationRevision: UInt64
-    ) -> Bool {
-        let current = Self.currentFrontmostCaptureSourceIdentity()
+    ) async -> Bool {
+        let current = await Self.currentFrontmostCaptureSourceIdentityAsync()
         guard CaptureSourceAttestationPolicy.accepts(
             expected: expected,
             current: current,
@@ -1161,12 +1212,16 @@ final class CaptureCoordinator {
         return true
     }
 
-    private static func currentFrontmostCaptureSourceIdentity() -> CaptureSourceIdentity? {
+    private static func currentFrontmostCaptureSourceIdentityAsync() async -> CaptureSourceIdentity? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let bundleIdentifier = app.bundleIdentifier else { return nil }
-        let windowInfo = frontmostWindowInfo(pid: app.processIdentifier)
+        let pid = app.processIdentifier
+        let windowInfo = await frontmostWindowInfoAsync(pid: pid)
+        guard let currentApp = NSWorkspace.shared.frontmostApplication,
+              currentApp.processIdentifier == pid,
+              currentApp.bundleIdentifier == bundleIdentifier else { return nil }
         return CaptureSourceIdentity(
-            processIdentifier: app.processIdentifier,
+            processIdentifier: pid,
             bundleIdentifier: bundleIdentifier,
             windowNumber: windowInfo.windowNumber,
             displayID: windowInfo.displayID
@@ -1177,14 +1232,24 @@ final class CaptureCoordinator {
         CaptureSessionPolicy.currentSessionLocked()
     }
 
+    private static func currentSessionLockedAsync() async -> Bool? {
+        await CaptureSessionPolicy.currentSessionLockedAsync()
+    }
+
     /// The display of the topmost normal window (layer 0) of the process — by intersecting bounds with displays.
-    private struct FrontmostWindowInfo {
+    private struct FrontmostWindowInfo: Sendable {
         let displayID: CGDirectDisplayID?
         let windowNumber: CGWindowID?
         let title: String?
     }
 
-    private static func frontmostWindowInfo(pid: pid_t) -> FrontmostWindowInfo {
+    private static func frontmostWindowInfoAsync(pid: pid_t) async -> FrontmostWindowInfo {
+        await CaptureSessionPolicy.runWindowServerProbe {
+            frontmostWindowInfo(pid: pid)
+        }
+    }
+
+    nonisolated private static func frontmostWindowInfo(pid: pid_t) -> FrontmostWindowInfo {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                     kCGNullWindowID) as? [[String: Any]] else {
             return FrontmostWindowInfo(displayID: nil, windowNumber: nil, title: nil)

@@ -14,6 +14,52 @@ struct BackupResult: Sendable {
     let frames: Int
 }
 
+enum BackupVerificationMode: Sendable, Equatable {
+    /// Complete B-tree + index cross-check (`PRAGMA integrity_check`). Used for manual, scheduled,
+    /// and CLI backups, and for small databases on exit.
+    case full
+    /// Uses `PRAGMA quick_check` when the database exceeds `fastExitThresholdBytes` so quitting a
+    /// multi-gigabyte profile does not stall `Cmd+Q` for 20-30s on index cross-permutations.
+    case fastExit
+
+    static let fastExitThresholdBytes: Int64 = 256 * 1024 * 1024
+
+    func verificationPragmaSQL(sourceBytes: Int64) -> String {
+        switch self {
+        case .full:
+            return "PRAGMA integrity_check"
+        case .fastExit:
+            return sourceBytes >= Self.fastExitThresholdBytes
+                ? "PRAGMA quick_check"
+                : "PRAGMA integrity_check"
+        }
+    }
+}
+
+enum ExitBackupAdmissionPolicy {
+    /// Matches the 6-hour scheduled iCloud backup cadence so normal app restarts / updates do not
+    /// re-copy and re-compress a multi-gigabyte database on every `Cmd+Q`.
+    static let minimumExitBackupInterval: TimeInterval = 6 * 3600
+
+    static func shouldRunExitBackup(
+        enabled: Bool,
+        storageOnline: Bool,
+        iCloudAvailable: Bool,
+        lastBackupAt: Date?,
+        latestSnapshotModifiedAt: Date? = nil,
+        now: Date = Date(),
+        minimumInterval: TimeInterval = minimumExitBackupInterval
+    ) -> Bool {
+        guard enabled, storageOnline, iCloudAvailable else { return false }
+        let freshest = [lastBackupAt, latestSnapshotModifiedAt].compactMap { $0 }.max()
+        guard let freshest else { return true }
+        let elapsed = now.timeIntervalSince(freshest)
+        // Guard against a future-skewed timestamp locking out backups indefinitely.
+        if elapsed < 0 { return false }
+        return elapsed >= minimumInterval
+    }
+}
+
 enum BackupError: LocalizedError {
     case iCloudUnavailable
     case insufficientSpace(needed: Int64, free: Int64)
@@ -66,9 +112,19 @@ actor BackupManager {
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
+    /// Modification timestamp of the newest `.sqlite.lzfse` snapshot in iCloud, if any.
+    static func latestBackupModifiedAt() -> Date? {
+        guard let newest = listBackups().first else { return nil }
+        return (try? newest.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
     // MARK: - creating a backup
 
-    func makeBackup(keepN: Int) async throws -> BackupResult {
+    func makeBackup(
+        keepN: Int,
+        verificationMode: BackupVerificationMode = .full
+    ) async throws -> BackupResult {
+        try Task.checkCancellation()
         guard Self.iCloudAvailable() else { throw BackupError.iCloudUnavailable }
         let sourceBytes = Self.fileBytes(dbURL)
         let free = storage.freeBytes()
@@ -79,6 +135,7 @@ actor BackupManager {
         try? await db.pool.writeWithoutTransaction { dbc in
             _ = try? dbc.execute(sql: "PRAGMA wal_checkpoint(PASSIVE)")
         }
+        try Task.checkCancellation()
 
         // We do the heavy work right in the actor method (BackupManager is a dedicated actor, doesn't block
         // others' work). NOT Task.detached: that way cancelling the calling task (timeout on exit) properly
@@ -89,18 +146,24 @@ actor BackupManager {
         let tmp = FileManager.default.temporaryDirectory
         let tmpSqlite = tmp.appendingPathComponent("zbseye-bak-\(stamp).sqlite")
         let tmpLzfse = tmp.appendingPathComponent("zbseye-\(stamp).sqlite.lzfse")
+        var dest: DatabaseQueue?
         defer {
+            try? dest?.close()
+            dest = nil
             try? FileManager.default.removeItem(at: tmpSqlite)
             try? FileManager.default.removeItem(at: tmpLzfse)
         }
 
         // 1. online backup of the live pool → temp .sqlite (page-level; vec0/FTS5/grdb_migrations included)
-        var dest: DatabaseQueue? = try DatabaseQueue(path: tmpSqlite.path)
-        try db.pool.backup(to: dest!)
+        let snapshotQueue = try DatabaseQueue(path: tmpSqlite.path)
+        dest = snapshotQueue
+        try db.pool.backup(to: snapshotQueue)
+        try Task.checkCancellation()
 
-        // 2. verify the snapshot BEFORE compression: integrity + COUNT
-        let frames = try await dest!.read { d -> Int in
-            let ic = try String.fetchOne(d, sql: "PRAGMA integrity_check") ?? "?"
+        // 2. verify the snapshot BEFORE compression: integrity/quick_check + COUNT
+        let pragmaSQL = verificationMode.verificationPragmaSQL(sourceBytes: sourceBytes)
+        let frames = try await snapshotQueue.read { d -> Int in
+            let ic = try String.fetchOne(d, sql: pragmaSQL) ?? "?"
             guard ic == "ok" else { throw BackupError.verifyFailed("integrity_check=\(ic)") }
             if try d.tableExists("capture_coverage_intervals") {
                 let invalid = try Int.fetchOne(d, sql: """
@@ -113,10 +176,13 @@ actor BackupManager {
             }
             return try Int.fetchOne(d, sql: "SELECT COUNT(*) FROM screen_captures") ?? 0
         }
+        try? snapshotQueue.close()
         dest = nil   // close the connection before reading the file for compression
+        try Task.checkCancellation()
 
         // 3. stream-compress temp .sqlite → temp .lzfse (1MB chunks, don't hold it all in RAM)
-        try Self.compress(src: tmpSqlite, to: tmpLzfse)
+        try Self.compress(src: tmpSqlite, to: tmpLzfse, checkCancellation: true)
+        try Task.checkCancellation()
 
         // 4. into iCloud via staging + atomic rename: if the process is killed (backup on exit) during
         //    the copy — only *.partial remains (won't pass the listBackups filter), not a corrupt .lzfse.
@@ -147,7 +213,7 @@ actor BackupManager {
 
     // MARK: - compression / decompression (LZFSE, streaming)
 
-    static func compress(src: URL, to dst: URL) throws {
+    static func compress(src: URL, to dst: URL, checkCancellation: Bool = false) throws {
         FileManager.default.createFile(atPath: dst.path, contents: nil)
         let out = try FileHandle(forWritingTo: dst)
         defer { try? out.close() }
@@ -157,6 +223,7 @@ actor BackupManager {
         let input = try FileHandle(forReadingFrom: src)
         defer { try? input.close() }
         while let chunk = try input.read(upToCount: 1 << 20), !chunk.isEmpty {
+            if checkCancellation { try Task.checkCancellation() }
             try filter.write(chunk)
         }
         try filter.finalize()
@@ -181,10 +248,16 @@ actor BackupManager {
     static func verify(_ compressed: URL) throws -> (ok: Bool, frames: Int) {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("zbseye-verify-\(UUID().uuidString).sqlite")
-        defer { try? FileManager.default.removeItem(at: tmp) }
+        var q: DatabaseQueue?
+        defer {
+            try? q?.close()
+            q = nil
+            try? FileManager.default.removeItem(at: tmp)
+        }
         try decompress(compressed, to: tmp)
-        let q = try DatabaseQueue(path: tmp.path)
-        return try q.read { d in
+        let queue = try DatabaseQueue(path: tmp.path)
+        q = queue
+        return try queue.read { d in
             let ic = (try String.fetchOne(d, sql: "PRAGMA integrity_check")) ?? "?"
             let frames = (try Int.fetchOne(d, sql: "SELECT COUNT(*) FROM screen_captures")) ?? 0
             return (ic == "ok", frames)
