@@ -15,7 +15,11 @@ actor AXReader {
     private var sickUntil: [pid_t: Date] = [:]
     // Timeline enrichment must always yield to direct user actions such as a
     // macOS screenshot. AX calls are bounded background work, never UI work.
-    private let queue = DispatchQueue(label: "com.zbseye.axreader", qos: .utility)
+    private let queue = DispatchQueue(
+        label: "com.zbseye.axreader",
+        qos: .utility,
+        autoreleaseFrequency: .workItem
+    )
     /// Our own PID. INVARIANT: AXReader NEVER inspects its own process — otherwise the traversal reads
     /// our own SwiftUI tree, and `kAXValue` on our Slider SYNCHRONOUSLY calls its @MainActor `Binding.get`
     /// (TimelineView) right on this serial queue → `dispatch_assert_queue(main)` → crash (Pro's diagnosis).
@@ -42,7 +46,10 @@ actor AXReader {
         let cfg = config
         let result = await withCheckedContinuation { (cont: CheckedContinuation<AXExtraction, Never>) in
             queue.async {
-                cont.resume(returning: AXCore.perform(pid: pid, maySetFlags: mayFlag, config: cfg))
+                let extraction = autoreleasepool {
+                    AXCore.perform(pid: pid, maySetFlags: mayFlag, config: cfg)
+                }
+                cont.resume(returning: extraction)
             }
         }
         // Flags didn't "stick"? Roll back — we'll try to set them next time (Electron starts up lazily).
@@ -71,7 +78,10 @@ actor AXReader {
         let cfg = config
         return await withCheckedContinuation { (cont: CheckedContinuation<String?, Never>) in
             queue.async {
-                cont.resume(returning: AXCore.focusedWindowTitle(pid: pid, config: cfg))
+                let title = autoreleasepool {
+                    AXCore.focusedWindowTitle(pid: pid, config: cfg)
+                }
+                cont.resume(returning: title)
             }
         }
     }

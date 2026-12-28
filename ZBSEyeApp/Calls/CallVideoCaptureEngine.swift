@@ -678,7 +678,11 @@ final class CallVideoCaptureEngine {
             try stream.addStreamOutput(
                 output,
                 type: .screen,
-                sampleHandlerQueue: DispatchQueue(label: "gg.zbs.eye.call-video", qos: .utility)
+                sampleHandlerQueue: DispatchQueue(
+                    label: "gg.zbs.eye.call-video",
+                    qos: .utility,
+                    autoreleaseFrequency: .workItem
+                )
             )
             screenshotAdmissionController.bind(stream, bridge: bridge)
             while true {

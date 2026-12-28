@@ -406,20 +406,22 @@ final class VisualFrameImageLoader {
         url: URL,
         maxPixel: Int
     ) -> VisualFrameDecodedImage? {
-        guard !Task.isCancelled,
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixel),
-        ]
-        guard !Task.isCancelled,
-              let image = CGImageSourceCreateThumbnailAtIndex(
-                  source,
-                  0,
-                  options as CFDictionary
-              ) else { return nil }
-        return VisualFrameDecodedImage(cgImage: image)
+        guard !Task.isCancelled else { return nil }
+        return autoreleasepool {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixel),
+            ]
+            guard !Task.isCancelled,
+                  let image = CGImageSourceCreateThumbnailAtIndex(
+                      source,
+                      0,
+                      options as CFDictionary
+                  ) else { return nil }
+            return VisualFrameDecodedImage(cgImage: image)
+        }
     }
 }

@@ -375,7 +375,8 @@ enum BrowserCallSurfaceInspector {
 
     private static let queue = DispatchQueue(
         label: "gg.zbs.eye.browser-call-surface-ax",
-        qos: .utility
+        qos: .utility,
+        autoreleaseFrequency: .workItem
     )
     private static let controlHandles = ControlHandleRegistry()
 

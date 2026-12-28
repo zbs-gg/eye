@@ -25,9 +25,9 @@ actor VectorBackfill {
     private let idleRescanSec: Double = 20
     /// On an outage (model unavailable / DB read or write failing) back off harder than the idle poll.
     private let blockedBackoffSec: Double = 120
-    /// Unload the model after this many consecutive empty rounds (~5 min) so the once-a-minute idle-capture
-    /// trickle doesn't reload the 449MB model each time.
-    private let unloadAfterIdleRounds = 15
+    /// Unload the shared model after 3 consecutive empty rounds (~60s, matching E5ModelProvider's idle TTL)
+    /// instead of keeping ~600MB of CoreML IOSurface weights resident for 5+ minutes between bursts.
+    private let unloadAfterIdleRounds = 3
     private let batchSize = 300
     /// A row that fails to embed this many times sinks out of rotation (kept in the queue, just not retried this
     /// session) — it can neither block the queue nor be lost. Reset on the next launch.

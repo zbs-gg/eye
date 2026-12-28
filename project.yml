@@ -191,6 +191,8 @@ targets:
       - path: ZBSEyeApp/Connections/MLXLocalRuntimeDriver.swift
       - path: ZBSEyeApp/Connections/LocalTokenizerLoader.swift
       - path: ZBSEyeApp/Search/SearchSemanticPolicy.swift
+      - path: ZBSEyeApp/Search/EmbeddingTokenBucketing.swift
+      - path: ZBSEyeApp/Search/SharedModelBundlePool.swift
       - path: ZBSEyeApp/Data/RelocatableAssetTree.swift
       - path: ZBSEyeApp/Data/StorageRelocation.swift
       - path: ZBSEyeApp/Data/BackupManager.swift
@@ -202,6 +204,7 @@ targets:
       - path: ZBSEyeApp/Capture/CaptureSessionPolicy.swift
       - path: ZBSEyeApp/Capture/SCKResourceCoordinator.swift
       - path: ZBSEyeApp/Capture/ScreenStreamPolicy.swift
+      - path: ZBSEyeApp/Capture/ScreenFramePerceptualHash.swift
       - path: ZBSEyeApp/Capture/CaptureConfig.swift
       - path: ZBSEyeApp/Capture/BrowserCapturePolicy.swift
       - path: ZBSEyeApp/Capture/ScreenshotPriorityYieldGate.swift
@@ -294,6 +297,7 @@ targets:
       - path: ZBSEyeApp/Support/Log.swift
       - path: ZBSEyeApp/Search/SearchModels.swift
       - path: ZBSEyeApp/Support/VisualFrameImageLoader.swift
+      - path: ZBSEyeApp/Support/FrameImageTranscoder.swift
       - path: ZBSEyeApp/Search/SearchService.swift
       - path: ZBSEyeApp/Search/TimelineService.swift
       - path: ZBSEyeApp/Search/SceneModels.swift

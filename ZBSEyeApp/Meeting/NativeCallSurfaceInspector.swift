@@ -140,7 +140,8 @@ enum NativeCallSurfaceInspector {
 
     private static let queue = DispatchQueue(
         label: "gg.zbs.eye.native-call-surface-ax",
-        qos: .utility
+        qos: .utility,
+        autoreleaseFrequency: .workItem
     )
     private static let registry = SurfaceRegistry()
     private static let maximumWindows = 16

@@ -1156,14 +1156,13 @@ final class AppEnvironment {
             }
             await callAutomationDispatcher.start()
 
-            // The continuous semantic indexer owns ALL embedding: it fills vectors for frames/transcripts off the
-            // hot path and UNLOADS the model when the backlog is drained. Its own EmbeddingService (search keeps a
-            // separate one so an index batch never blocks a search-query embed). Started delayed @ .utility so the
-            // 449MB model load stays off the launch path.
-            let indexerEmbedder = EmbeddingService()
+            // The continuous semantic indexer fills vectors for frames/transcripts off the hot path
+            // and shares one lease-counted e5 model bundle (`E5ModelProvider.shared`) with SearchService,
+            // unloading after ~60s of idle so we never duplicate ~600MB of CoreML IOSurface weights.
+            let sharedEmbedder = EmbeddingService.shared
             let backfill = VectorBackfill(
                 db: db,
-                embedder: indexerEmbedder,
+                embedder: sharedEmbedder,
                 onStorageIOError: { [weak self] error in
                     await self?.handleStorageDisconnect(reason: String(describing: error))
                 }
@@ -1679,10 +1678,10 @@ final class AppEnvironment {
                 await audioCoordinator?.backfillUntranscribed(db: db, storage: storage)
             }
 
-            // Search (hybrid FTS+vector) + timeline.
+            // Search (hybrid FTS+vector) + timeline. Shares the single lease-counted e5 bundle.
             let searchSvc = SearchService(
                 db: db,
-                embedder: EmbeddingService(),
+                embedder: EmbeddingService.shared,
                 semanticPolicy: .coordinated(computeCoordinator)
             )
             let timelineSvc = TimelineService(db: db)

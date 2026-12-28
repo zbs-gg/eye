@@ -91,7 +91,8 @@ actor FramePipeline {
     private let immediateStopController: ScreenStreamImmediateStopController
     private let sampleQueue = DispatchQueue(
         label: "com.zbseye.screen.samples",
-        qos: .utility
+        qos: .utility,
+        autoreleaseFrequency: .workItem
     )
     private var cachedContentAt: ContinuousClock.Instant?
     private var cachedContent: SCShareableContent?
@@ -125,10 +126,16 @@ actor FramePipeline {
         self.immediateStopController = ScreenStreamImmediateStopController(
             resourceCoordinator: resourceCoordinator
         )
-        // cacheIntermediates:false — the biggest steady-RAM win: a shared CIContext otherwise piles up GPU
-        // texture caches across frames (measured: ~550MB of stale IOSurface). We render each frame once and
-        // don't reuse intermediates, so caching only costs memory. clearCaches() after each frame reclaims the rest.
-        let opts: [CIContextOption: Any] = [.cacheIntermediates: false, .name: "ZBSEyeFramePipeline"]
+        // cacheIntermediates:false prevents CIContext from accumulating per-frame intermediate
+        // IOSurface textures across renders. IMPORTANT: do NOT call ciContext.clearCaches() per frame —
+        // clearCaches() purges CoreImage's compiled Metal UberShader cache, forcing AGXG16XFamilyDevice
+        // to compile and leak 4 new AGX::HAL200::ComputeProgramVariant objects on every single frame
+        // (~5.4 GB Malloc + 1.1 GB IOAccelerator + ~40% CPU after 5 days).
+        let opts: [CIContextOption: Any] = [
+            .cacheIntermediates: false,
+            .allowLowPower: true,
+            .name: "ZBSEyeFramePipeline",
+        ]
         if let dev = MTLCreateSystemDefaultDevice() {
             self.ciContext = CIContext(mtlDevice: dev, options: opts)
         } else {
@@ -809,18 +816,15 @@ actor FramePipeline {
             _ = await invalidateContent()
             return nil
         }
-        // Reclaim the CIContext's per-frame GPU caches on every exit path — otherwise IOSurface piles up (measured ~550MB).
-        defer { ciContext.clearCaches() }
-
         let capW = CVPixelBufferGetWidth(rawFrame.pixelBuffer)
         let capH = CVPixelBufferGetHeight(rawFrame.pixelBuffer)
-        let ciImage = CIImage(cvPixelBuffer: rawFrame.pixelBuffer)
         try Task.checkCancellation()
 
         // Per-tile dedup: aHash of the whole screen is blind to small changes (a new message in the corner of a 4K
-        // screen flips ≤3 bits out of 64 → "duplicate"). We hash the whole frame + 4 quadrants: a local change
-        // moves its own quadrant's hash a lot — the frame is no longer lost.
-        let hashes = tileHashes(ciImage)
+        // screen flips ≤3 bits out of 64 → "duplicate"). We hash the whole frame + 4 quadrants directly on CPU from
+        // the locked BGRA CVPixelBuffer so duplicate frames never touch CoreImage or Metal.
+        let hashes: [UInt64] = ScreenFramePerceptualHash.tileHashes(pixelBuffer: rawFrame.pixelBuffer)
+            ?? autoreleasepool { tileHashes(CIImage(cvPixelBuffer: rawFrame.pixelBuffer)) }
         let phash = hashes[0]
         let fingerprint = hashes.map { String($0, radix: 16) }.joined(separator: ":")
         let isDup = deduplication.isDuplicate(
@@ -843,7 +847,16 @@ actor FramePipeline {
         }
 
         try Task.checkCancellation()
-        guard let heic = encodeHEIC(ciImage) else { throw CaptureError.encodeFailed }
+        // Drain bridged CoreImage/ImageIO/AppleAVE autoreleased objects synchronously before suspending
+        // on Swift Concurrency's cooperative thread pool, so IOSurface buffers return immediately.
+        let encodedAndDownscaled: (heic: Data?, ocrImage: CGImage?) = autoreleasepool {
+            let ciImage = CIImage(cvPixelBuffer: rawFrame.pixelBuffer)
+            let heic = encodeHEIC(ciImage)
+            guard heic != nil else { return (nil, nil) }
+            let small = needsOCR ? downscaledForOCR(ciImage) : nil
+            return (heic, small)
+        }
+        guard let heic = encodedAndDownscaled.heic else { throw CaptureError.encodeFailed }
         guard await CaptureSessionPolicy.protectedRunningApplicationSnapshot()
                 == protectedApplicationSnapshot,
               await CaptureSessionPolicy.userIgnoredWindowInventoryMatches(
@@ -855,7 +868,7 @@ actor FramePipeline {
         guard contentEpoch.contains(expectedEpoch) else { return nil }
 
         var ocr: [OCRLine] = []
-        if needsOCR, let small = downscaledForOCR(ciImage) {
+        if let small = encodedAndDownscaled.ocrImage {
             try Task.checkCancellation()
             // OCR leaves the actor executor (dedicated queue) — the actor is free for the next capture
             ocr = try await Self.runOCR(
@@ -926,14 +939,18 @@ actor FramePipeline {
         return out
     }
 
-    // ── perceptual hash (aHash 8×8) — stores a UInt64, not the buffer ──
+    // ── perceptual hash fallback (aHash 8×8) for non-32-bit pixel formats ──
     private func perceptualHash(_ image: CIImage) -> UInt64 {
-        guard image.extent.width > 0, image.extent.height > 0 else { return 0 }
-        let sx = 8.0 / image.extent.width
-        let sy = 8.0 / image.extent.height
-        let scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return 0 }
+        let sx = 8.0 / extent.width
+        let sy = 8.0 / extent.height
+        // Translate cropped quadrant origin to (0, 0) before scaling so createCGImage renders the tile itself.
+        let normalized = image
+            .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
         let rect = CGRect(x: 0, y: 0, width: 8, height: 8)
-        guard let cg = ciContext.createCGImage(scaled, from: rect),
+        guard let cg = ciContext.createCGImage(normalized, from: rect),
               let data = cg.dataProvider?.data,
               let ptr = CFDataGetBytePtr(data) else { return 0 }
         let bpr = cg.bytesPerRow

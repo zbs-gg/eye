@@ -51,7 +51,7 @@ enum ZBSEyeMCPServer {
             // search is explicitly FTS-only and discloses that in its result.
             search = SearchService(
                 db: d,
-                embedder: EmbeddingService(),
+                embedder: EmbeddingService.shared,
                 semanticPolicy: .ftsOnly(.secondaryProcess)
             )
             timeline = TimelineService(db: d)
@@ -1001,12 +1001,8 @@ enum ZBSEyeMCPServer {
             .standardizedFileURL.resolvingSymlinksInPath()
         let target = base.appendingPathComponent(rel).standardizedFileURL.resolvingSymlinksInPath()
         guard Array(target.pathComponents.prefix(base.pathComponents.count)) == base.pathComponents,
-              let data = try? Data(contentsOf: target),
-              let ci = CIImage(data: data) else { return nil }
-        let scale = min(1.0, maxDim / max(ci.extent.width, ci.extent.height))
-        let scaled = scale < 1 ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ci
-        return CIContext().jpegRepresentation(of: scaled, colorSpace: CGColorSpaceCreateDeviceRGB(),
-                                              options: [:])
+              let data = try? Data(contentsOf: target) else { return nil }
+        return FrameImageTranscoder.heicToJPEG(data, maxDim: maxDim)
     }
 
     /// MCP time Value: a string or a number (epoch-ms) — agents send both.

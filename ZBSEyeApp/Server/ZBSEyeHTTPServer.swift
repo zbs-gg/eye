@@ -700,12 +700,7 @@ actor ZBSEyeHTTPServer {
     /// frame yields a 5-15MB response and ~100MB of uncompressed bitmap in RAM on EVERY request — an agent in a loop builds
     /// up memory pressure on the GUI process.
     private static func heicToJPEG(_ heic: Data, maxDim: CGFloat = 1280) -> Data? {
-        guard let ci = CIImage(data: heic) else { return nil }
-        let ext = ci.extent
-        let longest = max(ext.width, ext.height)
-        let scale = longest > maxDim ? maxDim / longest : 1.0
-        let scaled = scale < 1.0 ? ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : ci
-        return CIContext().jpegRepresentation(of: scaled, colorSpace: CGColorSpaceCreateDeviceRGB(), options: [:])
+        FrameImageTranscoder.heicToJPEG(heic, maxDim: maxDim)
     }
 
     private func handleStats() async -> HTTPResponse {

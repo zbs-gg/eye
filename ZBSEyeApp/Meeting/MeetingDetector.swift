@@ -28,7 +28,8 @@ actor MeetingDetector {
     private final class CoreAudioMicActivityListener: @unchecked Sendable {
         private let queue = DispatchQueue(
             label: "gg.zbs.eye.meeting-detector-core-audio-events",
-            qos: .utility
+            qos: .utility,
+            autoreleaseFrequency: .workItem
         )
         private let wakePoll: @Sendable () -> Void
         private var listener: AudioObjectPropertyListenerBlock!
@@ -317,11 +318,13 @@ actor MeetingDetector {
     private static let maximumSurfaceTrustUnknown: TimeInterval = 12
     private static let audioEvidenceQueue = DispatchQueue(
         label: "gg.zbs.eye.meeting-detector-core-audio",
-        qos: .utility
+        qos: .utility,
+        autoreleaseFrequency: .workItem
     )
     private static let audioEvidenceTimeoutQueue = DispatchQueue(
         label: "gg.zbs.eye.meeting-detector-core-audio-watchdog",
-        qos: .utility
+        qos: .utility,
+        autoreleaseFrequency: .workItem
     )
     private static let audioEvidencePollGate = AudioEvidencePollGate()
     private static let maximumAudioEvidencePollSeconds: TimeInterval = 1

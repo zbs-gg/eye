@@ -14,15 +14,51 @@ final class EmbeddingStatusStore {
     fileprivate func set(_ s: Status) { if status != s { status = s } }
 }
 
-/// e5 loading coordinator — ONE per process. The GUI holds two EmbeddingServices (ingest and search,
-/// anti head-of-line) — without a coordinator both would pull ~300MB from HuggingFace in parallel. Here
-/// loads are serialized by an actor: the first downloads the snapshot, the second takes it from the disk cache.
-/// Cache — Application Support/ZBS Eye/models (NOT ~/Documents: that syncs to iCloud → a "zero egress" leak).
-actor E5ModelProvider {
-    static let shared = E5ModelProvider()
-    private var lastFailureAt: Date?
-    /// After a failure (offline first-run) don't hammer the network on every embed — retry at most once a minute.
-    private let retryInterval: TimeInterval = 60
+/// Process-wide owner of the single shared `multilingual-e5-small` `XLMRoberta.ModelBundle`.
+///
+/// Previously each `EmbeddingService` (background `VectorBackfill` + foreground `SearchService`)
+/// loaded its own `XLMRoberta.ModelBundle`, pinning TWO copies of all 199 CoreML `IOSurfaceStorage`
+/// weight tensors (~1.1-1.3 GB of non-purgeable `IOSurface`s, including 2 x 366.3 MB vocabulary
+/// tables), and `SearchService` never unloaded its copy.
+///
+/// `XLMRoberta.ModelBundle` is an immutable `Sendable` value, so foreground search and background
+/// indexing safely share one weight bundle through `SharedModelBundlePool` without head-of-line
+/// actor serialization, and lease-counted idle eviction releases that single bundle after 60s.
+enum E5ModelProvider {
+    static let shared = SharedModelBundlePool<XLMRoberta.ModelBundle>(
+        retryInterval: .seconds(60),
+        idleTTL: .seconds(60),
+        onStatusChange: { event in
+            let mapped: EmbeddingStatusStore.Status = switch event {
+            case .loading: .loading
+            case .ready: .ready
+            case .failed: .failed
+            }
+            Task { @MainActor in
+                EmbeddingStatusStore.shared.set(mapped)
+            }
+        },
+        onEvict: { reason in
+            Log.app.info("e5: shared model unloaded (\(reason, privacy: .public))")
+        },
+        loader: {
+            do {
+                if let base = Self.modelsDirectory() {
+                    return try await XLMRoberta.loadModelBundle(
+                        from: "intfloat/multilingual-e5-small",
+                        downloadBase: base
+                    )
+                } else {
+                    return try await XLMRoberta.loadModelBundle(
+                        from: "intfloat/multilingual-e5-small"
+                    )
+                }
+            } catch {
+                Log.app.error("e5 load failed: \(String(describing: error), privacy: .public)")
+                return nil
+            }
+        }
+    )
 
     static func modelsDirectory() -> URL? {
         guard let dir = try? ZBSEyeSupport.directory().appendingPathComponent("models", isDirectory: true)
@@ -65,82 +101,82 @@ actor E5ModelProvider {
         try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.moveItem(at: legacy, to: target)
     }
-
-    /// Load the bundle (download on first access, then from cache). nil = failure (retry later).
-    func loadBundle() async -> XLMRoberta.ModelBundle? {
-        if let last = lastFailureAt, Date().timeIntervalSince(last) < retryInterval { return nil }
-        await EmbeddingStatusStore.shared.set(.loading)
-        do {
-            let bundle: XLMRoberta.ModelBundle
-            if let base = Self.modelsDirectory() {
-                bundle = try await XLMRoberta.loadModelBundle(from: "intfloat/multilingual-e5-small",
-                                                              downloadBase: base)
-            } else {
-                bundle = try await XLMRoberta.loadModelBundle(from: "intfloat/multilingual-e5-small")
-            }
-            lastFailureAt = nil
-            await EmbeddingStatusStore.shared.set(.ready)
-            return bundle
-        } catch {
-            Log.app.error("e5 load failed: \(String(describing: error), privacy: .public)")
-            lastFailureAt = Date()
-            await EmbeddingStatusStore.shared.set(.failed)
-            return nil
-        }
-    }
 }
 
 /// Cross-lingual embeddings via multilingual-e5-small (384-dim) on top of swift-embeddings
-/// (Apple MLTensor, no MLX/Python). Loading/cache — via E5ModelProvider (shared per process).
-/// e5 requires the prefixes "query: " / "passage: ". Vectors are L2-normalized.
-/// A load failure is NOT permanent: it retries on the next embed (with a minute backoff in the provider).
+/// (Apple MLTensor, no MLX/Python). Weights are shared process-wide via `E5ModelProvider.shared`
+/// and automatically evicted on idle so search and background indexing never duplicate ~600MB of
+/// CoreML `IOSurface` weights.
 actor EmbeddingService: SearchEmbeddingProviding {
-    private var bundle: XLMRoberta.ModelBundle?
-    private var loading = false
+    static let shared = EmbeddingService()
 
-    var isReady: Bool { bundle != nil }
-
-    /// Release the model from RAM (the indexer calls this once the backlog is drained — the e5 model is ~150MB
-    /// resident that we don't need while idle). The next embed reloads it lazily via ready().
-    func unload() {
-        guard bundle != nil else { return }
-        bundle = nil
-        Log.app.info("e5: model unloaded (idle)")
+    var isReady: Bool {
+        get async { await E5ModelProvider.shared.isReadyOrRecoverable }
     }
 
-    private func ready() async -> XLMRoberta.ModelBundle? {
-        if let bundle { return bundle }
-        if loading { return nil }   // a parallel embed during loading — don't duplicate
-        loading = true
-        defer { loading = false }
-        bundle = await E5ModelProvider.shared.loadBundle()
-        return bundle
+    /// Release the shared model from RAM when no active embedding lease is running.
+    func unload() async {
+        await E5ModelProvider.shared.requestUnload()
     }
 
     /// Embedding of a search query (prefix "query: ").
-    func embed(query text: String) async -> [Float]? { await encode("query: " + text) }
-    /// Embedding of indexed content (prefix "passage: ").
-    func embed(passage text: String) async -> [Float]? { await encode("passage: " + text) }
-    /// Compatibility: by default content = passage.
-    func embed(_ text: String) async -> [Float]? { await embed(passage: text) }
+    nonisolated func embed(query text: String) async -> [Float]? {
+        await Self.encodeStatic("query: " + text)
+    }
 
-    private func encode(_ text: String) async -> [Float]? {
+    /// Embedding of indexed content (prefix "passage: ").
+    nonisolated func embed(passage text: String) async -> [Float]? {
+        await Self.encodeStatic("passage: " + text)
+    }
+
+    /// Compatibility: by default content = passage.
+    nonisolated func embed(_ text: String) async -> [Float]? {
+        await embed(passage: text)
+    }
+
+    private static func encodeStatic(_ text: String) async -> [Float]? {
         let t = String(text.prefix(1800)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard t.count > "passage: ".count, let bundle = await ready() else { return nil }
-        // e5 requires MEAN pooling over all tokens (average_pool with an attention mask). The library's
-        // `bundle.encode()` takes the CLS token (sequenceOutput[.., 0, ..]) — correct for classification,
-        // but NOT for e5 retrieval: it collapses the cosine gap (cross-lingual dropped to ~0.03). So we go
-        // through the model directly and average ourselves. Single text without padding → mask all = 1 → mean over all tokens.
-        guard let tokens = try? bundle.tokenizer.tokenizeText(t, maxLength: 512), !tokens.isEmpty else { return nil }
-        let inputIds = MLTensor(shape: [1, tokens.count], scalars: tokens)
-        let sequence = bundle.model(inputIds: inputIds).sequenceOutput   // [1, seqLen, 384]
-        let pooled = sequence.mean(alongAxes: 1)                         // mean over tokens → [1, 384]
-        let shaped = await pooled.shapedArray(of: Float.self)
-        var f = shaped.scalars
-        var norm: Float = 0
-        for x in f { norm += x * x }
-        norm = norm.squareRoot()
-        if norm > 1e-6 { for i in f.indices { f[i] /= norm } }
-        return f.count == ZBSEyeDatabase.embeddingDim ? f : nil
+        guard t.count > "passage: ".count,
+              let bundle = await E5ModelProvider.shared.acquire() else { return nil }
+
+        // Fixed-bucket padding ([32, 64, 128, 256, 512]) + masked mean pooling:
+        // 1) Avoids compiling and caching 512 separate MPSGraph/E5RT tensor plans.
+        // 2) Wraps synchronous tokenization and MLTensor graph construction in `autoreleasepool`
+        //    so temporary CoreML/MPS objects drain immediately on cooperative worker threads.
+        var realTokenCount = 0
+        let summedTensor: MLTensor? = autoreleasepool {
+            guard let rawTokens = try? bundle.tokenizer.tokenizeText(
+                t,
+                maxLength: EmbeddingTokenBucketing.maxTokens
+            ),
+            let bucketed = EmbeddingTokenBucketing.prepare(
+                tokens: rawTokens,
+                padTokenID: Int32(bundle.defaultEncodeOptions.padTokenId ?? 1)
+            ) else {
+                return nil
+            }
+            realTokenCount = bucketed.realTokenCount
+            let shape = [1, bucketed.bucketLength]
+            let inputIds = MLTensor(shape: shape, scalars: bucketed.paddedTokens)
+            let attentionMask = MLTensor(shape: shape, scalars: bucketed.attentionMask)
+            let sequence = bundle.model(
+                inputIds: inputIds,
+                attentionMask: attentionMask
+            ).sequenceOutput
+            let masked = sequence * attentionMask.expandingShape(at: 2)
+            return masked.sum(alongAxes: 1)
+        }
+        guard let summedTensor else {
+            await E5ModelProvider.shared.release()
+            return nil
+        }
+        let shaped = await summedTensor.shapedArray(of: Float.self)
+        let scalars = shaped.scalars
+        await E5ModelProvider.shared.release()
+        return EmbeddingTokenBucketing.normalizeMeanFromMaskedSum(
+            scalars,
+            realTokenCount: realTokenCount,
+            expectedDim: ZBSEyeDatabase.embeddingDim
+        )
     }
 }
