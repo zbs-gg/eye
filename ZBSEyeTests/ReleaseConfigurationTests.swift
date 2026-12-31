@@ -359,10 +359,10 @@ final class ReleaseConfigurationTests: XCTestCase {
         )
 
         XCTAssertEqual(project.components(separatedBy: "MARKETING_VERSION:").count - 1, 2)
-        XCTAssertEqual(project.components(separatedBy: "MARKETING_VERSION: \"0.9.0\"").count - 1, 2)
+        XCTAssertEqual(project.components(separatedBy: "MARKETING_VERSION: \"0.9.1\"").count - 1, 2)
         XCTAssertEqual(project.components(separatedBy: "CURRENT_PROJECT_VERSION:").count - 1, 2)
-        XCTAssertEqual(project.components(separatedBy: "CURRENT_PROJECT_VERSION: \"65\"").count - 1, 2)
-        XCTAssertTrue(notices.contains("Release: 0.9.0 (build 65)"))
+        XCTAssertEqual(project.components(separatedBy: "CURRENT_PROJECT_VERSION: \"66\"").count - 1, 2)
+        XCTAssertTrue(notices.contains("Release: 0.9.1 (build 66)"))
     }
 
     func testCallAudioLaunchAgentIsBundledAndSameSigned() throws {
