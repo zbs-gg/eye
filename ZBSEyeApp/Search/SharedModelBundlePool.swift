@@ -180,3 +180,42 @@ actor SharedModelBundlePool<Bundle: Sendable> {
         onEvict?(reason)
     }
 }
+
+/// Coalesces trickle background embedding wakeups during extended user idle so a 60-second
+/// `idleFallback` capture cannot lock ~570MB of CoreML `IOSurface` weights in a perpetual
+/// resonance with the shared model's idle TTL or thrash cold tokenizer reloads every minute.
+struct VectorBackfillIdleCoalescingPolicy: Sendable, Equatable {
+    var userIdleThresholdSec: TimeInterval = 180
+    var coldStartBatchThreshold: Int = 12
+    var maxColdDeferral: Duration = .seconds(300)
+
+    enum Decision: Sendable, Equatable {
+        case drainNow(unloadImmediatelyAfterDrain: Bool)
+        case deferColdLoad(firstDeferredAt: ContinuousClock.Instant)
+    }
+
+    func decide(
+        pendingCount: Int,
+        isModelResident: Bool,
+        userIdleSeconds: TimeInterval,
+        firstDeferredAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant
+    ) -> Decision {
+        guard pendingCount > 0 else {
+            return .drainNow(unloadImmediatelyAfterDrain: false)
+        }
+        guard userIdleSeconds >= userIdleThresholdSec else {
+            return .drainNow(unloadImmediatelyAfterDrain: false)
+        }
+        if isModelResident || pendingCount >= coldStartBatchThreshold {
+            return .drainNow(
+                unloadImmediatelyAfterDrain: pendingCount < coldStartBatchThreshold
+            )
+        }
+        let anchor = firstDeferredAt ?? now
+        if now - anchor >= maxColdDeferral {
+            return .drainNow(unloadImmediatelyAfterDrain: true)
+        }
+        return .deferColdLoad(firstDeferredAt: anchor)
+    }
+}

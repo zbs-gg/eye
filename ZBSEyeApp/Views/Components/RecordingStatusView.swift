@@ -3,14 +3,13 @@ import SwiftUI
 /// Honest per-source recording status (screen / microphone / system audio) — shared by the menu bar and sidebar.
 /// A recorder product has no right to show a single green dot "all good" when half the sources are dead:
 /// a false green dot = holes in the "eternal memory" discovered a week later.
-/// Wrapped in SwiftUI.TimelineView (1s) — the frame age and staleness are live, not a frozen Date() in the body.
+/// Wrapped in a periodic SwiftUI.TimelineView — frame age and staleness stay live without a 60/120 Hz animation loop.
 struct RecordingStatusView: View {
     @Environment(AppEnvironment.self) private var env
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var compact = false
 
     var body: some View {
-        SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+        SwiftUI.TimelineView(.periodic(from: .now, by: compact ? 4 : 2)) { context in
             statusBody(now: context.date)
         }
     }
@@ -215,7 +214,6 @@ struct RecordingStatusView: View {
             Image(systemName: warning ? "exclamationmark.triangle.fill" : "circle.fill")
                 .font(.system(size: live ? 10 : 9))
                 .foregroundStyle(warning ? Color.orange : live ? Color.green : Color.secondary)
-                .symbolEffect(.pulse, options: .repeating, isActive: live && !reduceMotion)
                 .frame(width: 14)
                 .accessibilityHidden(true)
             Text(label)

@@ -379,4 +379,96 @@ final class MainActorResponsivenessTests: XCTestCase {
         try fm.removeItem(at: tmpDir)
         XCTAssertFalse(fm.fileExists(atPath: tmpDir.path))
     }
+
+    // MARK: - Idle UI & CaptureHealth heartbeat coalescing
+
+    func testCaptureHealthHeartbeatCoalescingSkipsIntermediateTicksAndPublishesStructuralChangesImmediately() {
+        var reducer = CaptureHealthReducer(nowMs: 1_000)
+        _ = reducer.reduce(.permissionChanged(.screen, .granted), at: 1_000)
+        _ = reducer.reduce(.intentChanged(.recordingScreenOnly), at: 1_000)
+        let startup = reducer.snapshot
+
+        _ = reducer.reduce(
+            .observation(
+                CaptureObservation(
+                    leg: .screen,
+                    generation: startup.legs[.screen]?.generation ?? 1,
+                    kind: .verifiedProgress
+                )
+            ),
+            at: 2_000
+        )
+        let firstVerified = reducer.snapshot
+        XCTAssertFalse(
+            startup.isCoalescedHeartbeatEquivalent(to: firstVerified),
+            "First verified progress transition must publish immediately"
+        )
+
+        _ = reducer.reduce(
+            .observation(
+                CaptureObservation(
+                    leg: .screen,
+                    generation: firstVerified.legs[.screen]?.generation ?? 1,
+                    kind: .verifiedProgress
+                )
+            ),
+            at: 4_000
+        )
+        let twoSecondTick = reducer.snapshot
+        XCTAssertTrue(
+            firstVerified.isCoalescedHeartbeatEquivalent(to: twoSecondTick),
+            "Intermediate 2s healthy heartbeat must coalesce to avoid churning @Observable views"
+        )
+        XCTAssertTrue(
+            firstVerified.legs[.screen]?.hasRecentVerifiedProgress(at: 5_999) == true
+        )
+
+        _ = reducer.reduce(
+            .observation(
+                CaptureObservation(
+                    leg: .screen,
+                    generation: firstVerified.legs[.screen]?.generation ?? 1,
+                    kind: .verifiedProgress
+                )
+            ),
+            at: 6_000
+        )
+        let fourSecondTick = reducer.snapshot
+        XCTAssertFalse(
+            firstVerified.isCoalescedHeartbeatEquivalent(to: fourSecondTick),
+            "4s heartbeat refresh must publish to keep verified progress well inside the 8s freshness budget"
+        )
+
+        _ = reducer.reduce(.suspensionChanged(.userPaused), at: 6_100)
+        let paused = reducer.snapshot
+        XCTAssertFalse(
+            fourSecondTick.isCoalescedHeartbeatEquivalent(to: paused),
+            "Structural state/suspension transition must never be delayed by heartbeat coalescing"
+        )
+    }
+
+    func testRecordingStatusAndMenuBarAvoidPerpetualPulseAndUnfilteredHealthReads() throws {
+        let repositoryRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let statusSource = try String(
+            contentsOf: repositoryRoot.appendingPathComponent(
+                "ZBSEyeApp/Views/Components/RecordingStatusView.swift"
+            ),
+            encoding: .utf8
+        )
+        let appSource = try String(
+            contentsOf: repositoryRoot.appendingPathComponent(
+                "ZBSEyeApp/App/ZBSEyeApp.swift"
+            ),
+            encoding: .utf8
+        )
+
+        XCTAssertFalse(
+            statusSource.contains(".symbolEffect(.pulse"),
+            "Perpetual repeating symbolEffect pulse keeps SwiftUI/RenderBox/WindowServer spinning at 60-120 Hz in idle"
+        )
+        XCTAssertTrue(appSource.contains("env.captureAggregateState"))
+        XCTAssertFalse(appSource.contains("env.captureHealth.aggregate"))
+    }
 }

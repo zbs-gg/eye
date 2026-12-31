@@ -23,9 +23,9 @@ struct ZBSEyeApp: App {
         }
         if env.recording.isCapturing {
             let degraded = env.recording.lowDiskPaused
-                || env.captureHealth.aggregate == .recovering
-                || env.captureHealth.aggregate == .repairRequired
-                || env.captureHealth.aggregate == .permissionBlocked
+                || env.captureAggregateState == .recovering
+                || env.captureAggregateState == .repairRequired
+                || env.captureAggregateState == .permissionBlocked
             return degraded ? "exclamationmark.triangle.fill" : "record.circle.fill"
         }
         return env.rewards.menuBarIcon   // the chosen reward icon (when idle)

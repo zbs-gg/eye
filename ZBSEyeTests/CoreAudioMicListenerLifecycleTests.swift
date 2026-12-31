@@ -287,4 +287,86 @@ final class CoreAudioMicListenerLifecycleTests: XCTestCase {
         )
         XCTAssertLessThan(closeFrames.lowerBound, asyncEnd.lowerBound)
     }
+
+    func testIdlePollPolicyBacksOffTo10SecondsAndSkipsRunningAppsXPCOnlyOnAuthoritativeZeroInput() {
+        XCTAssertEqual(
+            CoreAudioMicIdlePollPolicy.fallbackInterval(
+                hasActiveSession: false,
+                hasSuppressedSessions: false,
+                hasSuppressedMicrophoneOwners: false
+            ),
+            .seconds(10)
+        )
+        XCTAssertEqual(
+            CoreAudioMicIdlePollPolicy.fallbackInterval(
+                hasActiveSession: true,
+                hasSuppressedSessions: false,
+                hasSuppressedMicrophoneOwners: false
+            ),
+            .seconds(2)
+        )
+        XCTAssertEqual(
+            CoreAudioMicIdlePollPolicy.fallbackInterval(
+                hasActiveSession: false,
+                hasSuppressedSessions: true,
+                hasSuppressedMicrophoneOwners: false
+            ),
+            .seconds(2)
+        )
+        XCTAssertEqual(
+            CoreAudioMicIdlePollPolicy.fallbackInterval(
+                hasActiveSession: false,
+                hasSuppressedSessions: false,
+                hasSuppressedMicrophoneOwners: true
+            ),
+            .seconds(2)
+        )
+
+        XCTAssertTrue(
+            CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: false,
+                hasSuppressedSessions: false,
+                probeSucceeded: true,
+                inputStateAuthoritative: true,
+                anyInputActive: false
+            )
+        )
+        XCTAssertFalse(
+            CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: false,
+                hasSuppressedSessions: false,
+                probeSucceeded: true,
+                inputStateAuthoritative: false,
+                anyInputActive: false
+            ),
+            "Partial HAL input authority must fall through to stale-snapshot handling"
+        )
+        XCTAssertFalse(
+            CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: false,
+                hasSuppressedSessions: false,
+                probeSucceeded: true,
+                inputStateAuthoritative: true,
+                anyInputActive: true
+            )
+        )
+        XCTAssertFalse(
+            CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: true,
+                hasSuppressedSessions: false,
+                probeSucceeded: true,
+                inputStateAuthoritative: true,
+                anyInputActive: false
+            )
+        )
+        XCTAssertFalse(
+            CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: false,
+                hasSuppressedSessions: true,
+                probeSucceeded: true,
+                inputStateAuthoritative: true,
+                anyInputActive: false
+            )
+        )
+    }
 }

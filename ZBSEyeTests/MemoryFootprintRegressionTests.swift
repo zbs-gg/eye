@@ -237,6 +237,86 @@ final class MemoryFootprintRegressionTests: XCTestCase {
         XCTAssertEqual(totalLoads, 2)
     }
 
+    func testVectorBackfillIdleCoalescingBreaks60SecondResonanceWithoutDelayingActiveWork() {
+        let policy = VectorBackfillIdleCoalescingPolicy(
+            userIdleThresholdSec: 180,
+            coldStartBatchThreshold: 12,
+            maxColdDeferral: .seconds(300)
+        )
+        let t0 = ContinuousClock.now
+
+        // Active user: single row drains immediately and keeps model warm for subsequent frames.
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 1,
+                isModelResident: false,
+                userIdleSeconds: 15,
+                firstDeferredAt: nil,
+                now: t0
+            ),
+            .drainNow(unloadImmediatelyAfterDrain: false)
+        )
+
+        // Extended user idle + warm model + trickle row: drain final row and immediately unload
+        // to break the 60s capture vs 60s TTL lock-in.
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 1,
+                isModelResident: true,
+                userIdleSeconds: 240,
+                firstDeferredAt: nil,
+                now: t0
+            ),
+            .drainNow(unloadImmediatelyAfterDrain: true)
+        )
+
+        // Extended user idle + cold model + trickle row: defer cold load until batch threshold or max deferral.
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 2,
+                isModelResident: false,
+                userIdleSeconds: 240,
+                firstDeferredAt: nil,
+                now: t0
+            ),
+            .deferColdLoad(firstDeferredAt: t0)
+        )
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 4,
+                isModelResident: false,
+                userIdleSeconds: 360,
+                firstDeferredAt: t0,
+                now: t0.advanced(by: .seconds(120))
+            ),
+            .deferColdLoad(firstDeferredAt: t0)
+        )
+
+        // Once 5-minute max deferral elapses, flush the accumulated trickle rows and unload immediately.
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 5,
+                isModelResident: false,
+                userIdleSeconds: 500,
+                firstDeferredAt: t0,
+                now: t0.advanced(by: .seconds(300))
+            ),
+            .drainNow(unloadImmediatelyAfterDrain: true)
+        )
+
+        // Full batch threshold during idle drains immediately without waiting 5 minutes.
+        XCTAssertEqual(
+            policy.decide(
+                pendingCount: 12,
+                isModelResident: false,
+                userIdleSeconds: 500,
+                firstDeferredAt: t0,
+                now: t0.advanced(by: .seconds(60))
+            ),
+            .drainNow(unloadImmediatelyAfterDrain: false)
+        )
+    }
+
     // MARK: - Helpers
 
     private func waitUntil(

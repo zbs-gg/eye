@@ -162,6 +162,50 @@ extension CaptureHealthSnapshot {
     var repairableLegs: [CaptureLeg] {
         requestedLegs.filter { legs[$0]?.needsExplicitRepair == true }
     }
+
+    /// True when `newer` only advances healthy heartbeat timestamps within `coalesceWindowMs`
+    /// while all UI-structural fields (`intent`, `permissions`, `suspension`, `aggregate`, and
+    /// each leg's `state`, `reason`, `generation`, `attempt`, plus non-heartbeat `stateSinceMs`)
+    /// match. `3_500ms` reliably coalesces every intermediate 2s compositor frame despite timer
+    /// jitter while publishing every ~4s, safely inside the 8_000ms freshness budget.
+    func isCoalescedHeartbeatEquivalent(
+        to newer: CaptureHealthSnapshot,
+        coalesceWindowMs: Int64 = 3_500
+    ) -> Bool {
+        guard intent == newer.intent,
+              permissions == newer.permissions,
+              suspension == newer.suspension,
+              aggregate == newer.aggregate,
+              legs.keys == newer.legs.keys else {
+            return false
+        }
+        for (leg, oldHealth) in legs {
+            guard let newHealth = newer.legs[leg],
+                  oldHealth.state == newHealth.state,
+                  oldHealth.reason == newHealth.reason,
+                  oldHealth.generation == newHealth.generation,
+                  oldHealth.attempt == newHealth.attempt else {
+                return false
+            }
+            let reducerBumpsStateSinceOnHeartbeat =
+                oldHealth.state == .healthy && oldHealth.reason != .awaitingVerifiedProgress
+            if !reducerBumpsStateSinceOnHeartbeat,
+               oldHealth.stateSinceMs != newHealth.stateSinceMs {
+                return false
+            }
+            switch (oldHealth.lastVerifiedProgressAtMs, newHealth.lastVerifiedProgressAtMs) {
+            case (.none, .none):
+                break
+            case let (.some(oldTs), .some(newTs)):
+                if newTs < oldTs || newTs - oldTs >= coalesceWindowMs {
+                    return false
+                }
+            default:
+                return false
+            }
+        }
+        return true
+    }
 }
 
 struct CaptureCoverageOpen: Sendable, Equatable {

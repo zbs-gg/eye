@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import GRDB
 
@@ -25,9 +26,11 @@ actor VectorBackfill {
     private let idleRescanSec: Double = 20
     /// On an outage (model unavailable / DB read or write failing) back off harder than the idle poll.
     private let blockedBackoffSec: Double = 120
-    /// Unload the shared model after 3 consecutive empty rounds (~60s, matching E5ModelProvider's idle TTL)
-    /// instead of keeping ~600MB of CoreML IOSurface weights resident for 5+ minutes between bursts.
-    private let unloadAfterIdleRounds = 3
+    /// Unload the shared model after 2 consecutive empty rounds (~40s, strictly below the 60s idle capture cadence)
+    /// and coalesce trickle single-frame cold loads during extended user idle.
+    private let unloadAfterIdleRounds = 2
+    private let idleCoalescingPolicy = VectorBackfillIdleCoalescingPolicy()
+    private var coldDeferredSince: ContinuousClock.Instant?
     private let batchSize = 300
     /// A row that fails to embed this many times sinks out of rotation (kept in the queue, just not retried this
     /// session) — it can neither block the queue nor be lost. Reset on the next launch.
@@ -96,16 +99,47 @@ actor VectorBackfill {
         var idleRounds = 0
         while !Task.isCancelled {
             if suspended {
+                coldDeferredSince = nil
                 await embedder.unload()
                 await waitUntilResumed()
                 continue
             }
+            let userIdleSec = CGEventSource.secondsSinceLastEventType(
+                .combinedSessionState,
+                eventType: CGEventType(rawValue: ~0)!
+            )
+            var unloadImmediatelyAfterDrain = false
+            if userIdleSec >= idleCoalescingPolicy.userIdleThresholdSec {
+                switch await inspectIdleCoalescingDecision(userIdleSeconds: userIdleSec) {
+                case .suspended:
+                    coldDeferredSince = nil
+                    await embedder.unload()
+                    await waitUntilResumed()
+                    continue
+                case .deferColdLoad(let firstDeferredAt):
+                    coldDeferredSince = firstDeferredAt
+                    try? await Task.sleep(for: .seconds(idleRescanSec))
+                    continue
+                case .drainNow(let unloadAfter):
+                    coldDeferredSince = nil
+                    unloadImmediatelyAfterDrain = unloadAfter
+                case .none:
+                    coldDeferredSince = nil
+                }
+            } else {
+                coldDeferredSince = nil
+            }
             switch await drainQueue() {
             case .embedded:
                 idleRounds = 0
+                if unloadImmediatelyAfterDrain {
+                    await embedder.unload()
+                }
             case .idle:
                 idleRounds += 1
-                if idleRounds >= unloadAfterIdleRounds { await embedder.unload() }
+                if idleRounds >= unloadAfterIdleRounds || unloadImmediatelyAfterDrain {
+                    await embedder.unload()
+                }
             case .blocked:
                 // Can't make progress (offline / DB failing) — release the model, don't hold 449MB during an outage.
                 await embedder.unload()
@@ -233,6 +267,54 @@ actor VectorBackfill {
     private func waitUntilResumed() async {
         guard suspended, !Task.isCancelled else { return }
         await withCheckedContinuation { resumeWaiters.append($0) }
+    }
+
+    private enum IdleInspectionOutcome {
+        case suspended
+        case deferColdLoad(ContinuousClock.Instant)
+        case drainNow(Bool)
+        case none
+    }
+
+    /// Protected by `beginWorkSection()/endWorkSection()` so `suspendAndDrain()` (e.g. during
+    /// storage relocation) never returns while a `db.pool.read` count query is still in flight.
+    private func inspectIdleCoalescingDecision(
+        userIdleSeconds: TimeInterval
+    ) async -> IdleInspectionOutcome {
+        guard !suspended else { return .suspended }
+        beginWorkSection()
+        defer { endWorkSection() }
+        guard !suspended else { return .suspended }
+        guard let pending = try? await pendingRetryableCount(
+            limit: idleCoalescingPolicy.coldStartBatchThreshold
+        ) else {
+            return suspended ? .suspended : .none
+        }
+        guard !suspended else { return .suspended }
+        let resident = await embedder.isResident
+        guard !suspended else { return .suspended }
+        switch idleCoalescingPolicy.decide(
+            pendingCount: pending,
+            isModelResident: resident,
+            userIdleSeconds: userIdleSeconds,
+            firstDeferredAt: coldDeferredSince,
+            now: .now
+        ) {
+        case .deferColdLoad(let firstDeferredAt):
+            return .deferColdLoad(firstDeferredAt)
+        case .drainNow(let unloadImmediatelyAfterDrain):
+            return .drainNow(unloadImmediatelyAfterDrain)
+        }
+    }
+
+    private func pendingRetryableCount(limit: Int) async throws -> Int {
+        try await db.pool.read { [maxAttempts] dbc in
+            try Int.fetchOne(
+                dbc,
+                sql: "SELECT COUNT(*) FROM (SELECT 1 FROM embed_queue WHERE attempts < ? LIMIT ?)",
+                arguments: [maxAttempts, limit]
+            ) ?? 0
+        }
     }
 
     /// Newest-first among rows still worth retrying this session (attempts under the cap). Rows at the cap are

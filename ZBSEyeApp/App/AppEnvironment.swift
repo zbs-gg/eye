@@ -105,6 +105,7 @@ final class AppEnvironment {
     let rewards = RewardsStore()   // cosmetic rewards (theme/icon/menu-bar) — independent of the DB
     let workspace = WorkspaceStore()
     private(set) var captureHealth = CaptureHealthReducer(nowMs: 0).snapshot
+    private(set) var captureAggregateState = CaptureHealthReducer(nowMs: 0).snapshot.aggregate
     private(set) var storageResilience = StorageResilienceSnapshot.online
     private(set) var availableDiskImageToMount: URL?
 
@@ -584,7 +585,9 @@ final class AppEnvironment {
                         "capture coverage open failed after bounded retry: \(lastFailure, privacy: .public)"
                     )
                     controller.coverageOpenPersistenceFailed(open, nowMs: Self.epochMs())
-                    self?.captureHealth = controller.snapshot
+                    if let self {
+                        self.publishCaptureHealthSnapshot(controller.snapshot, force: true)
+                    }
                     return
                 }
                 controller.coverageDidOpen(open, nowMs: Self.epochMs())
@@ -628,6 +631,15 @@ final class AppEnvironment {
                     await audio.performSystemAudioRecovery(attempt)
                 }
             }
+        }
+    }
+
+    private func publishCaptureHealthSnapshot(_ snapshot: CaptureHealthSnapshot, force: Bool = false) {
+        if captureAggregateState != snapshot.aggregate {
+            captureAggregateState = snapshot.aggregate
+        }
+        if force || !captureHealth.isCoalescedHeartbeatEquivalent(to: snapshot) {
+            captureHealth = snapshot
         }
     }
 
@@ -4062,7 +4074,7 @@ final class AppEnvironment {
         let sckResourceCoordinator = SCKResourceCoordinator()
         self.sharedSCKResourceCoordinator = sckResourceCoordinator
         captureHealthController.setSnapshotSink { [weak self] snapshot in
-            self?.captureHealth = snapshot
+            self?.publishCaptureHealthSnapshot(snapshot)
         }
         lastAutomaticCallPermissionAvailability = AutomaticCallPermissionAvailability(
             permissions.snapshot

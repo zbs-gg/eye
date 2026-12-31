@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import CoreML
 import Observation
@@ -27,7 +28,7 @@ final class EmbeddingStatusStore {
 enum E5ModelProvider {
     static let shared = SharedModelBundlePool<XLMRoberta.ModelBundle>(
         retryInterval: .seconds(60),
-        idleTTL: .seconds(60),
+        idleTTL: .seconds(35),
         onStatusChange: { event in
             let mapped: EmbeddingStatusStore.Status = switch event {
             case .loading: .loading
@@ -39,6 +40,7 @@ enum E5ModelProvider {
             }
         },
         onEvict: { reason in
+            malloc_zone_pressure_relief(nil, 0)
             Log.app.info("e5: shared model unloaded (\(reason, privacy: .public))")
         },
         loader: {
@@ -112,6 +114,10 @@ actor EmbeddingService: SearchEmbeddingProviding {
 
     var isReady: Bool {
         get async { await E5ModelProvider.shared.isReadyOrRecoverable }
+    }
+
+    var isResident: Bool {
+        get async { await E5ModelProvider.shared.isResident }
     }
 
     /// Release the shared model from RAM when no active embedding lease is running.

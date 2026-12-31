@@ -140,3 +140,39 @@ enum CoreAudioMicEvidenceAuthorityPolicy {
         !inputStateAuthoritative && unsuppressedPositiveOwnerCount == 0
     }
 }
+
+enum CoreAudioMicIdlePollPolicy {
+    static let activeFallbackInterval = Duration.seconds(2)
+    static let idleFallbackInterval = Duration.seconds(10)
+
+    /// While CoreAudio property listeners are registered and no active Call or suppression
+    /// tombstone needs two-second grace reconciliation, the safety fallback poll backs off to 10s
+    /// without delaying 0ms listener-driven microphone start edges.
+    static func fallbackInterval(
+        hasActiveSession: Bool,
+        hasSuppressedSessions: Bool,
+        hasSuppressedMicrophoneOwners: Bool
+    ) -> Duration {
+        if hasActiveSession || hasSuppressedSessions || hasSuppressedMicrophoneOwners {
+            return activeFallbackInterval
+        }
+        return idleFallbackInterval
+    }
+
+    /// True when an authoritative zero-input HAL pre-check proves that no Call can start or
+    /// continue on this tick, allowing `MeetingDetector` to skip MainActor `NSWorkspace` XPC
+    /// (`_LSCopyApplicationInformation`) and output-side HAL queries completely.
+    static func canShortCircuitToIdleWithoutRunningApps(
+        hasActiveSession: Bool,
+        hasSuppressedSessions: Bool,
+        probeSucceeded: Bool,
+        inputStateAuthoritative: Bool,
+        anyInputActive: Bool
+    ) -> Bool {
+        !hasActiveSession
+            && !hasSuppressedSessions
+            && probeSucceeded
+            && inputStateAuthoritative
+            && !anyInputActive
+    }
+}

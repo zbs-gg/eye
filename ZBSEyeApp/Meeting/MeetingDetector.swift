@@ -208,13 +208,13 @@ actor MeetingDetector {
 
     /// `completed` is exclusively protected by `lock`; the continuation is resumed exactly once
     /// after releasing the lock so re-entrant completion cannot deadlock.
-    private final class AudioEvidenceCompletion: @unchecked Sendable {
+    private final class AudioEvidenceCompletion<Result: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
         private var completed = false
 
         func resume(
-            _ continuation: CheckedContinuation<AudioProcessCollection, Never>,
-            returning result: AudioProcessCollection
+            _ continuation: CheckedContinuation<Result, Never>,
+            returning result: Result
         ) {
             lock.lock()
             guard !completed else {
@@ -311,7 +311,13 @@ actor MeetingDetector {
         let samples: [CallAudioProcessSample]
     }
 
-    private static let pollInterval = Duration.seconds(2)
+    private struct IdleMicrophoneProbe: Sendable {
+        let succeeded: Bool
+        let inputStateAuthoritative: Bool
+        let anyInputActive: Bool
+    }
+
+    private static let pollInterval = CoreAudioMicIdlePollPolicy.activeFallbackInterval
     private static let negativeBrowserProbeInterval: TimeInterval = 4
     /// Three consecutive bounded AX probe intervals. A single timeout/reconfiguration is tolerated;
     /// persistent loss of the trusted surface becomes end evidence even if audio remains active.
@@ -371,10 +377,19 @@ actor MeetingDetector {
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.tick(now: Date())
-                try? await Task.sleep(for: Self.pollInterval)
+                let interval = await self.currentFallbackPollInterval()
+                try? await Task.sleep(for: interval)
             }
         }
         return stream
+    }
+
+    private func currentFallbackPollInterval() -> Duration {
+        CoreAudioMicIdlePollPolicy.fallbackInterval(
+            hasActiveSession: activeSession != nil,
+            hasSuppressedSessions: !suppressedSessions.isEmpty,
+            hasSuppressedMicrophoneOwners: !suppressedMicrophoneOwners.isEmpty
+        )
     }
 
     func stop() async {
@@ -694,6 +709,39 @@ actor MeetingDetector {
         let observedAt = now.timeIntervalSince1970
         guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
             return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
+        }
+        if activeSession == nil && suppressedSessions.isEmpty {
+            let quickProbe = await Self.probeIdleMicrophoneActivityOffActor()
+            guard lifecycleGeneration == expectedGeneration, !Task.isCancelled else {
+                return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
+            }
+            if CoreAudioMicIdlePollPolicy.canShortCircuitToIdleWithoutRunningApps(
+                hasActiveSession: activeSession != nil,
+                hasSuppressedSessions: !suppressedSessions.isEmpty,
+                probeSucceeded: quickProbe.succeeded,
+                inputStateAuthoritative: quickProbe.inputStateAuthoritative,
+                anyInputActive: quickProbe.anyInputActive
+            ) {
+                if !suppressedMicrophoneOwners.isEmpty {
+                    suppressedMicrophoneOwners = CallAudioOwnerSuppressionBoundary.reconcile(
+                        suppressedMicrophoneOwners,
+                        activeOwners: [],
+                        now: monotonicNow
+                    )
+                    if let fingerprint = suppressedMicrophoneOwners.values
+                        .map(\.fingerprint)
+                        .sorted()
+                        .first {
+                        return Self.retainedMissingEvidence(
+                            now: observedAt,
+                            monotonicNow: monotonicNow,
+                            fingerprint: fingerprint
+                        )
+                    }
+                }
+                pruneProbeCache(for: [])
+                return Self.idleEvidence(now: observedAt, monotonicNow: monotonicNow)
+            }
         }
         let runningApps = await MainActor.run { Self.runningApplicationsSnapshot() }
         let bundleIDsByPID = Dictionary(
@@ -2538,6 +2586,68 @@ actor MeetingDetector {
         )
     }
 
+    private static func probeIdleMicrophoneActivity() -> IdleMicrophoneProbe {
+        guard let objects = processObjects() else {
+            return IdleMicrophoneProbe(
+                succeeded: false,
+                inputStateAuthoritative: false,
+                anyInputActive: false
+            )
+        }
+        var inputStateAuthoritative = true
+        for object in objects {
+            guard let inputActive = runningState(
+                object,
+                selector: kAudioProcessPropertyIsRunningInput
+            ) else {
+                inputStateAuthoritative = false
+                continue
+            }
+            if inputActive {
+                return IdleMicrophoneProbe(
+                    succeeded: true,
+                    inputStateAuthoritative: inputStateAuthoritative,
+                    anyInputActive: true
+                )
+            }
+        }
+        return IdleMicrophoneProbe(
+            succeeded: true,
+            inputStateAuthoritative: inputStateAuthoritative,
+            anyInputActive: false
+        )
+    }
+
+    private static func probeIdleMicrophoneActivityOffActor() async -> IdleMicrophoneProbe {
+        guard audioEvidencePollGate.begin() else {
+            return IdleMicrophoneProbe(
+                succeeded: false,
+                inputStateAuthoritative: false,
+                anyInputActive: false
+            )
+        }
+        return await withCheckedContinuation { continuation in
+            let completion = AudioEvidenceCompletion<IdleMicrophoneProbe>()
+            audioEvidenceQueue.async {
+                let result = probeIdleMicrophoneActivity()
+                audioEvidencePollGate.finish()
+                completion.resume(continuation, returning: result)
+            }
+            audioEvidenceTimeoutQueue.asyncAfter(
+                deadline: .now() + maximumAudioEvidencePollSeconds
+            ) {
+                completion.resume(
+                    continuation,
+                    returning: IdleMicrophoneProbe(
+                        succeeded: false,
+                        inputStateAuthoritative: false,
+                        anyInputActive: false
+                    )
+                )
+            }
+        }
+    }
+
     /// HAL and proc ancestry are synchronous C APIs. Keep them off the actor executor so the UI can
     /// always service "This isn't a call", release, and shutdown even if coreaudiod is unhealthy.
     private static func collectAudioProcessEvidenceOffActor(
@@ -2555,7 +2665,7 @@ actor MeetingDetector {
         }
 
         return await withCheckedContinuation { continuation in
-            let completion = AudioEvidenceCompletion()
+            let completion = AudioEvidenceCompletion<AudioProcessCollection>()
             audioEvidenceQueue.async {
                 let result = collectAudioProcessEvidence(runningApplications: runningApplications)
                 audioEvidencePollGate.finish()
